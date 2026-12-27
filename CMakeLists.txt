@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(LarpMotorsport VERSION 0.37.0 LANGUAGES CXX)
+project(LarpMotorsport VERSION 0.37.1 LANGUAGES CXX)
 option(MOTORSPORT_AUDIO_ONLY "Build the procedural renderer, bench and tests without VISE" OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 enable_testing()

@@ -4,6 +4,7 @@
 #include "brakes.hpp"
 #include "centre.hpp"
 #include <array>
+#include <string>
 
 namespace motorsport {
 namespace detail {
@@ -90,6 +91,9 @@ public:
     // Passive mapped-image discovery may run on a worker; native-map and
     // exact runtime identity checks remain on the game script callback.
     [[nodiscard]] static uintptr_t locate_image() noexcept;
+    // For the log when locate_image finds nothing: what differs in each mapped
+    // image carrying this build's time stamp.
+    [[nodiscard]] static std::string image_report() noexcept;
     [[nodiscard]] bool initialize_prepared(uintptr_t) noexcept;
     [[nodiscard]] bool ready() const noexcept { return base_!=0; }
     [[nodiscard]] const char* initialization_reason() const noexcept { return initialization_reason_; }

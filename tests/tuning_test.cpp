@@ -2,10 +2,13 @@
 #include "top_speed_backend.hpp"
 #include "parked_validation.hpp"
 #include <vise_natives.hpp>
+#include <windows.h>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <limits>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -70,8 +73,88 @@ vise_status_t VISE_CALL invoke(void* ctx,uint64_t hash,vise_native_ctx_v1* call)
     require(call->args[2]==std::bit_cast<uint32_t>(-5.0f),"float ABI");
     return h.failure?VISE_ERR_UNAVAILABLE:VISE_OK;
 }
+// The code bytes build 1.0.2.1 is known by, at their places.
+struct Anchor{uint32_t rva;std::array<uint8_t,16> bytes;};
+constexpr std::array<uint8_t,16> pool_bytes{0x89,0xc8,0x25,0x00,0x00,0x3e,0x00,0x3d,0x00,0x00,0x04,0x00,0x75,0x3a,0x81,0xe1};
+constexpr std::array anchors{
+    Anchor{0x00d35050,{0x56,0x48,0x83,0xec,0x20,0xe8,0x76,0x22,0x70,0xff,0x48,0x85,0xc0,0x74,0x1e,0x48}},
+    Anchor{0x04504480,{0x56,0x57,0x53,0x48,0x83,0xec,0x30,0x83,0x79,0x10,0x00,0x48,0x89,0xce,0x78,0x37}},
+    Anchor{0x04a8be20,{0x56,0x57,0x48,0x83,0xec,0x38,0x83,0x79,0x10,0x00,0x48,0x89,0xce,0x78,0x37,0x48}},
+    Anchor{0x0310fa10,{0x48,0x83,0xec,0x38,0xc5,0xf8,0x29,0x74,0x24,0x20,0x8b,0x89,0x9c,0x00,0x00,0x00}},
+    Anchor{0x04db7a10,{0x89,0xc8,0x25,0x00,0x00,0x3e,0x00,0x3d,0x00,0x00,0x04,0x00,0x75,0x33,0x81,0xe1}},
+    Anchor{0x03d52930,{0xc5,0xfa,0x10,0x81,0x60,0x04,0x00,0x00,0xc5,0xf8,0x2e,0xc1,0x75,0x03,0x7a,0x01}},
+    Anchor{0x050572a0,pool_bytes},
+    Anchor{0x05199c60,{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xec,0x58}},
+    Anchor{0x05056860,pool_bytes},
+    Anchor{0x04e24670,pool_bytes},
+    Anchor{0x0515d910,pool_bytes},
+    Anchor{0x024e58a0,{0x8b,0x81,0xd4,0x00,0x00,0x00,0xff,0xc8,0x39,0xc2,0x41,0x89,0xc1,0x44,0x0f,0x4c}},
+    Anchor{0x03d6d9b0,{0x89,0x91,0x54,0x01,0x00,0x00,0xe9,0x95,0x79,0xb7,0x01,0xcc,0xcc,0xcc,0xcc,0xcc}}
+};
+// The title as a launcher leaves it in memory: a header and those bytes, in an
+// image of `size` bytes with nothing else there. One at a time: two would be
+// ambiguous.
+struct MappedTitle {
+    uint8_t* base{};
+    explicit MappedTitle(uint32_t size) {
+        base=static_cast<uint8_t*>(VirtualAlloc(nullptr,size,MEM_RESERVE,PAGE_NOACCESS));
+        require(base!=nullptr,"reserve a stand-in image");
+        IMAGE_DOS_HEADER dos{};dos.e_magic=IMAGE_DOS_SIGNATURE;dos.e_lfanew=0x80;
+        IMAGE_NT_HEADERS64 nt{};nt.Signature=IMAGE_NT_SIGNATURE;nt.FileHeader.Machine=IMAGE_FILE_MACHINE_AMD64;
+        nt.FileHeader.TimeDateStamp=0x6af783d4;nt.OptionalHeader.Magic=IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+        nt.OptionalHeader.SizeOfImage=size;nt.OptionalHeader.ImageBase=reinterpret_cast<uint64_t>(base);
+        write(0,&dos,sizeof(dos));write(0x80,&nt,sizeof(nt));
+        for(const auto& a:anchors)write(a.rva,a.bytes.data(),a.bytes.size());
+    }
+    MappedTitle(const MappedTitle&)=delete;
+    ~MappedTitle(){VirtualFree(base,0,MEM_RELEASE);}
+    void write(uint32_t rva,const void* data,size_t size) {
+        require(VirtualAlloc(base+rva,size,MEM_COMMIT,PAGE_EXECUTE_READWRITE)!=nullptr,"commit stand-in bytes");
+        std::memcpy(base+rva,data,size);
+    }
+    [[nodiscard]] uintptr_t at() const {return reinterpret_cast<uintptr_t>(base);}
+};
+void title_recognition() {
+    constexpr uint32_t title_size=184995840;
+    // LarpMoreBetter's native larp.exe: its own sections after the title's, and
+    // its 5-byte jump over the first 7 bytes of one of those functions.
+    constexpr uint32_t native_size=190074880;
+    constexpr std::array<uint8_t,7> jump{0xE9,0x10,0x20,0x30,0x00,0xCC,0xCC};
+    MockHost fake;vise_host_api_v1 api{};api.size=sizeof(api);api.abi_major=1;api.abi_minor=1;api.ctx=&fake;
+    api.query_capability=capability;api.resolve_native_name=resolve;api.invoke_native=invoke;
+    const vise::Host h(&api);
+    {
+        MappedTitle title(title_size);TopSpeedBackend backend(h);
+        require(TopSpeedBackend::locate_image()==title.at(),"the title as Larp maps it");
+        require(backend.initialize_prepared(title.at()),"the manual gearbox takes it");
+    }
+    {
+        MappedTitle title(native_size);title.write(0x04504480,jump.data(),jump.size());TopSpeedBackend backend(h);
+        require(TopSpeedBackend::locate_image()==title.at(),"LarpMoreBetter's native image");
+        require(backend.initialize_prepared(title.at()),"the manual gearbox takes the native image");
+    }
+    {
+        MappedTitle title(title_size-0x1000);
+        require(!TopSpeedBackend::locate_image(),"an image smaller than the title");
+    }
+    {
+        MappedTitle title(native_size);const uint8_t other=0xCC;title.write(0x04504480,&other,1);
+        require(!TopSpeedBackend::locate_image(),"that function changed by something else");
+    }
+    {
+        MappedTitle title(native_size);title.write(0x04504480,jump.data(),jump.size());
+        const uint8_t wrong=0x90;title.write(0x04504480+7,&wrong,1);
+        require(!TopSpeedBackend::locate_image(),"the title's bytes after the jump are gone");
+    }
+    {
+        MappedTitle title(native_size);title.write(0x04a8be20,jump.data(),jump.size());
+        require(!TopSpeedBackend::locate_image(),"a jump where no launcher is known to put one");
+        require(TopSpeedBackend::image_report().find("4a8be20")!=std::string::npos,"the report names what differs");
+    }
+}
 }
 int main(){
+    title_recognition();
     const auto at=TuningTrial::Time{};
     require(std::abs(EngineObservation::rpm(68.0678406f)-650.0)<0.001,"engine radians/sec to RPM conversion");
     {

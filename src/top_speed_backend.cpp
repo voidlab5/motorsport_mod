@@ -2,21 +2,30 @@
 #include "tyre_step.hpp"
 #include <vise_natives.hpp>
 #include <windows.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 
 namespace motorsport {
 namespace {
+// The title's own size. A launcher may add sections of its own after it.
 constexpr uint32_t image_size=184995840, timestamp=0x6af783d4;
 constexpr uintptr_t resolver_rva=0x00d35050, pool_multiplier_rva=0x0abbdfe4,
     pool_table_rva=0x0abbdff0, pool_descriptor_rva=0x0abbe000;
 constexpr uintptr_t entity_id_offset=0x9c, modifier_offset=0x460;
 constexpr uint32_t verified_multiplier=51, verified_stride=1504;
-struct Signature { uintptr_t rva; std::array<uint8_t,16> bytes; };
+// `hooked`: how many leading bytes a launcher is known to replace with a jump of
+// its own. LarpMoreBetter's native larp.exe takes over PLAYER_PED_ID that way.
+struct Signature { uintptr_t rva; std::array<uint8_t,16> bytes; size_t hooked=0; };
+bool same(const Signature& s,const std::array<uint8_t,16>& found) noexcept {
+    return found==s.bytes||(s.hooked&&found[0]==0xE9&&
+        std::equal(found.begin()+s.hooked,found.end(),s.bytes.begin()+s.hooked));
+}
 constexpr std::array signatures{
     Signature{resolver_rva,{0x56,0x48,0x83,0xec,0x20,0xe8,0x76,0x22,0x70,0xff,0x48,0x85,0xc0,0x74,0x1e,0x48}},
-    Signature{0x04504480,{0x56,0x57,0x53,0x48,0x83,0xec,0x30,0x83,0x79,0x10,0x00,0x48,0x89,0xce,0x78,0x37}},
+    Signature{0x04504480,{0x56,0x57,0x53,0x48,0x83,0xec,0x30,0x83,0x79,0x10,0x00,0x48,0x89,0xce,0x78,0x37},7},
     Signature{0x04a8be20,{0x56,0x57,0x48,0x83,0xec,0x38,0x83,0x79,0x10,0x00,0x48,0x89,0xce,0x78,0x37,0x48}},
     Signature{0x0310fa10,{0x48,0x83,0xec,0x38,0xc5,0xf8,0x29,0x74,0x24,0x20,0x8b,0x89,0x9c,0x00,0x00,0x00}},
     Signature{0x04db7a10,{0x89,0xc8,0x25,0x00,0x00,0x3e,0x00,0x3d,0x00,0x00,0x04,0x00,0x75,0x33,0x81,0xe1}},
@@ -71,7 +80,7 @@ template<class T> bool read(uintptr_t address,T& out) noexcept {
 template<size_t N> bool check_signatures(uintptr_t base,const std::array<Signature,N>& sigs) noexcept {
     for(const auto& s:sigs){
         std::array<uint8_t,16> bytes{};
-        if(!region(base+s.rva,bytes.size(),true)||!read(base+s.rva,bytes)||bytes!=s.bytes)return false;
+        if(!region(base+s.rva,bytes.size(),true)||!read(base+s.rva,bytes)||!same(s,bytes))return false;
     }
     return true;
 }
@@ -81,14 +90,14 @@ bool image_header(uintptr_t base) noexcept {
         base>std::numeric_limits<uintptr_t>::max()-static_cast<uintptr_t>(dos.e_lfanew)) return false;
     return read(base+static_cast<uintptr_t>(dos.e_lfanew),nt)&&nt.Signature==IMAGE_NT_SIGNATURE&&
         nt.FileHeader.Machine==IMAGE_FILE_MACHINE_AMD64&&nt.FileHeader.TimeDateStamp==timestamp&&
-        nt.OptionalHeader.Magic==IMAGE_NT_OPTIONAL_HDR64_MAGIC&&nt.OptionalHeader.SizeOfImage==image_size&&
+        nt.OptionalHeader.Magic==IMAGE_NT_OPTIONAL_HDR64_MAGIC&&nt.OptionalHeader.SizeOfImage>=image_size&&
         detail::image_base_matches(nt.OptionalHeader.ImageBase,base);
 }
 bool image_matches(uintptr_t base) noexcept {
     if (!base || base>std::numeric_limits<uintptr_t>::max()-image_size || !image_header(base)) return false;
     for (const auto& s:signatures) {
         std::array<uint8_t,16> actual{};
-        if (!region(base+s.rva,actual.size(),true) || !read(base+s.rva,actual) || actual!=s.bytes) return false;
+        if (!region(base+s.rva,actual.size(),true) || !read(base+s.rva,actual) || !same(s,actual)) return false;
     }
     return true;
 }
@@ -112,6 +121,43 @@ uintptr_t find_image() noexcept {
     }
     return found;
 }
+template<size_t N> void report_signatures(uintptr_t base,const std::array<Signature,N>& sigs,std::string& out) {
+    for(const auto& s:sigs){
+        std::array<uint8_t,16> b{};
+        const bool readable=region(base+s.rva,b.size(),true)&&read(base+s.rva,b);
+        if(readable&&same(s,b))continue;
+        char line[96];int n=std::snprintf(line,sizeof(line),"; %llx=",static_cast<unsigned long long>(s.rva));
+        if(!readable)std::snprintf(line+n,sizeof(line)-n,"unreadable");
+        else for(const auto byte:b)n+=std::snprintf(line+n,sizeof(line)-n,"%02x",byte);
+        out+=line;
+    }
+}
+std::string describe_images() {
+    std::string out;
+    SYSTEM_INFO si{}; GetSystemInfo(&si);
+    uintptr_t cursor=reinterpret_cast<uintptr_t>(si.lpMinimumApplicationAddress);
+    const auto limit=reinterpret_cast<uintptr_t>(si.lpMaximumApplicationAddress);
+    while(cursor<limit) {
+        MEMORY_BASIC_INFORMATION m{};
+        if (!VirtualQuery(reinterpret_cast<const void*>(cursor),&m,sizeof(m))) break;
+        const auto base=reinterpret_cast<uintptr_t>(m.BaseAddress);
+        IMAGE_DOS_HEADER dos{}; IMAGE_NT_HEADERS64 nt{};
+        if (m.State==MEM_COMMIT && m.RegionSize>=sizeof(dos) && read(base,dos) && dos.e_magic==IMAGE_DOS_SIGNATURE &&
+            dos.e_lfanew>=0x40 && dos.e_lfanew<=0x800 && read(base+dos.e_lfanew,nt) &&
+            nt.Signature==IMAGE_NT_SIGNATURE && nt.FileHeader.TimeDateStamp==timestamp) {
+            char line[128];
+            std::snprintf(line,sizeof(line),"%simage size=%u header base %s",out.empty()?"":" | ",
+                nt.OptionalHeader.SizeOfImage,detail::image_base_matches(nt.OptionalHeader.ImageBase,base)?"ok":"differs");
+            out+=line;
+            report_signatures(base,signatures,out);
+            report_signatures(base,engine_signatures,out);
+            report_signatures(base,drivetrain_signatures,out);
+        }
+        if (!m.RegionSize || base>std::numeric_limits<uintptr_t>::max()-m.RegionSize || base+m.RegionSize<=cursor) break;
+        cursor=base+m.RegionSize;
+    }
+    return out.empty()?"no loaded image has this build's time stamp":out;
+}
 // The observer below only touches proven mapped-image anchors and the
 // exact native-resolved vehicle's ECS chain. Avoid repeated kernel-mediated
 // reads in the game callback; volatile byte reads and a narrow SEH boundary
@@ -124,7 +170,7 @@ bool direct_bytes(uintptr_t address,void* out,size_t size) noexcept {
 }
 template<class T> bool direct_read(uintptr_t address,T& out) noexcept {return direct_bytes(address,&out,sizeof(T));}
 template<size_t N> bool direct_signatures(uintptr_t base,const std::array<Signature,N>& sigs) noexcept {
-    for(const auto& s:sigs){std::array<uint8_t,16> b{};if(!direct_read(base+s.rva,b)||b!=s.bytes)return false;}return true;
+    for(const auto& s:sigs){std::array<uint8_t,16> b{};if(!direct_read(base+s.rva,b)||!same(s,b))return false;}return true;
 }
 bool direct_image_matches(uintptr_t base) noexcept {
     if(!base||base>std::numeric_limits<uintptr_t>::max()-image_size)return false;
@@ -132,7 +178,7 @@ bool direct_image_matches(uintptr_t base) noexcept {
     return direct_read(base,dos)&&dos.e_magic==IMAGE_DOS_SIGNATURE&&dos.e_lfanew>=0x40&&dos.e_lfanew<=0x800&&
         direct_read(base+static_cast<uintptr_t>(dos.e_lfanew),nt)&&nt.Signature==IMAGE_NT_SIGNATURE&&
         nt.FileHeader.Machine==IMAGE_FILE_MACHINE_AMD64&&nt.FileHeader.TimeDateStamp==timestamp&&
-        nt.OptionalHeader.Magic==IMAGE_NT_OPTIONAL_HDR64_MAGIC&&nt.OptionalHeader.SizeOfImage==image_size&&
+        nt.OptionalHeader.Magic==IMAGE_NT_OPTIONAL_HDR64_MAGIC&&nt.OptionalHeader.SizeOfImage>=image_size&&
         detail::image_base_matches(nt.OptionalHeader.ImageBase,base)&&direct_signatures(base,signatures)&&
         direct_signatures(base,engine_signatures)&&direct_signatures(base,drivetrain_signatures);
 }
@@ -191,6 +237,9 @@ bool TopSpeedBackend::initialize() noexcept {
     return base_!=0;
 }
 uintptr_t TopSpeedBackend::locate_image() noexcept {return find_image();}
+std::string TopSpeedBackend::image_report() noexcept {
+    try {return describe_images();}catch(...){return {};}
+}
 bool TopSpeedBackend::initialize_prepared(uintptr_t base) noexcept {
     base_=0;
     if(!native_map(host_)){initialization_reason_="native-name-map-mismatch";return false;}

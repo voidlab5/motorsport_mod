@@ -1383,7 +1383,7 @@ void VISE_CALL on_tick(void*,double tick_seconds) {
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host,vise_plugin_info_v1* info) {
     const vise::Host api(host);
     if (const auto status=api.check(); status!=VISE_OK) return status;
-    if (const auto status=vise::fill_info(info,"larp-motorsport","0.37.0","Motorsport reference-style manual gearbox, clutch, revs, and a garage with tuning parts and settings sheets");
+    if (const auto status=vise::fill_info(info,"larp-motorsport","0.37.1","Motorsport reference-style manual gearbox, clutch, revs, and a garage with tuning parts and settings sheets");
         status!=VISE_OK) return status;
     try {
         const auto path=motorsport::plugin_install_path(own_path());
@@ -1400,7 +1400,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host,vise_plugin_info_v1* info) {
         // there before the loader starts plugins.
         if (!motorsport::verified_title_file(path)) {
             if (!motorsport::TopSpeedBackend::locate_image()) {
-                api.log(VISE_LOG_WARN,"motorsport: title fingerprint mismatch; diagnostics disabled");
+                const auto why="motorsport: title fingerprint mismatch; diagnostics disabled: "+
+                    motorsport::TopSpeedBackend::image_report();
+                api.log(VISE_LOG_WARN,why);
                 return VISE_OK;
             }
             api.log(VISE_LOG_INFO,"motorsport: title recognised by its image in memory");

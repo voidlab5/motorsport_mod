@@ -57,7 +57,7 @@ The dashboard.
 |---|---|
 | [LARP](https://git.larpcity.xyz/larpcity/larp/releases) v1.4-rc.3, with the optional [patch](larp-patch/) | What the mod is developed and played on |
 | LARP, official build | Supported in the code, **not yet run** |
-| [LarpMoreBetter](https://git.gtahub.st/larp-more-better/larp-more-better) | Should work, **not yet run** |
+| [LarpMoreBetter](https://git.gtahub.st/larp-more-better/larp-more-better) | 0.37.1 fixes the mod staying off on its native build, **not yet confirmed there** |
 | [Vodka Continued](https://git.gtahub.st/ClemEsBot1/vodka-continued) | Should work, **not yet run** |
 
 Reports from the three untried ones are very welcome.
@@ -65,7 +65,7 @@ Reports from the three untried ones are very welcome.
 ## Install
 
 1. Install VISE and check that the game starts with it.
-2. Download [the release zip](releases/motorsport-mod-v0.37.0.zip).
+2. Download [the release zip](releases/motorsport-mod-v0.37.1.zip).
 3. Extract it into the folder that holds your launcher's game program and VISE. For LARP that is `bin`, where `larp.exe` is.
 
 You should end up with `plugins\larp-motorsport.asi`, `plugins\larp-motorsport\` and `scripts\motorsport\`. Sit in a parked car and press **F4**.
