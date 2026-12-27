@@ -1,0 +1,24 @@
+Motorsport Mod
+==============
+
+Needs: game version 1.0.2.1, VISE 0.9.1, and LARP or a related launcher.
+
+Install
+  Extract this zip into the folder that holds your launcher's game program
+  and VISE (for LARP: bin, where larp.exe is). Sit in a parked car, press F4.
+
+Keys
+  F2 manual/automatic   ; up   ' down   Left Alt clutch
+  F4 tuning shop        N dashboard     Shift+N mph or km/h
+  C driving camera      Down arrow game cameras
+  F12 mod or game engine sound
+
+Switches (empty files in plugins\larp-motorsport)
+  enable-engine-audio        procedural engine sound, delete to turn off
+  enable-experimental-wheel  create for wheel support (off here)
+
+Read the README's known gaps and bugs before reporting a bug.
+
+Back up your save first: parts can cost in-game money.
+
+Like it? https://buymeacoffee.com/nimrodd

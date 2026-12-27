@@ -1,0 +1,73 @@
+motorsport-ref-prices-v1
+# part credits
+ecu-sports 1000
+na-stage-1 2500
+na-stage-2 15000
+na-stage-3 30000
+air-sports 250
+air-racing 450
+intake-manifold 2500
+exhaust-sports 1500
+exhaust-semi 7500
+exhaust-racing 10000
+exhaust-manifold 3500
+cat-sports 500
+cat-racing 4000
+turbo-low 4500
+turbo-mid 10000
+turbo-high 20000
+turbo-super 100000
+turbo-ultra 120000
+supercharger 17500
+nitro-5 500
+nitro-10 1000
+nitro-20 2000
+nitro-30 3000
+nitro-60 6000
+nitro-90 12000
+nitro-120 15000
+additive-1 1000
+additive-2 2000
+additive-3 5000
+gearbox-full 20000
+gearbox-close 6000
+clutch-single 1500
+clutch-twin 2500
+clutch-triple 5000
+flywheel-sports 650
+flywheel-semi 1500
+flywheel-racing 4000
+propshaft-carbon 4500
+lsd 7500
+centre-diff 15000
+suspension-sports 3000
+suspension-height 4500
+suspension-full 15000
+brake-balance 10000
+tyre-comfort-hard 1200
+tyre-comfort-medium 1400
+tyre-comfort-soft 1600
+tyre-sports-hard 6000
+tyre-sports-medium 7000
+tyre-sports-soft 8000
+tyre-sports-super-soft 10000
+tyre-racing-hard 15000
+tyre-racing-medium 25000
+tyre-racing-soft 36000
+tyre-racing-super-soft 50000
+weight-1 5000
+weight-2 10000
+weight-3 20000
+carbon-bonnet 5000
+light-windows 3000
+horn 1000
+# fee credits
+wash 50
+paint-body 2000
+paint-wheels 2000
+wheels 3500
+# share percent-of-car-price lowest
+aero-front 8 500
+aero-rear 7 500
+aero-side 1 200
+aero-wing 5 500

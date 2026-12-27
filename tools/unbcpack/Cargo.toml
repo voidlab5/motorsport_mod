@@ -1,0 +1,11 @@
+# Unpacks BCPack, the console's packing of BC pictures, for shop_swatches.py.
+[package]
+name = "unbcpack"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+fast-bcpack = "=0.2.0"
+
+[workspace]

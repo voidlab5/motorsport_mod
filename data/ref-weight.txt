@@ -1,0 +1,7 @@
+motorsport-ref-weight-v1
+# part share-of-weight-in-thousandths kg
+weight-1 920 0
+weight-2 880 0
+weight-3 840 0
+carbon-bonnet 1000 -5
+light-windows 1000 -10

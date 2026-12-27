@@ -1,0 +1,7 @@
+/build*/
+/tools/unbcpack/target/
+__pycache__/
+
+# Swatches made from the game's art on your own PC. Not ours to share.
+finishes.txt
+motorsport_finishes.png

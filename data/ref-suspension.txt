@@ -1,0 +1,4 @@
+motorsport-ref-suspension-v1
+# kit height-mm spring-f spring-r comp-f comp-r ext-f ext-r height-low height-high spring-low spring-high damper-1 damper-3 camber-steps (percent of standard, or of the kit's)
+sports -25 151 151 107 110 109 106 0 0 100 100 100 100 0
+height -25 151 151 107 110 109 106 -10 35 85 115 93 108 5

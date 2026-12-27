@@ -1,0 +1,973 @@
+diff --git a/apps/larp/build.rs b/apps/larp/build.rs
+index 96282c3..d0f81f5 100644
+--- a/apps/larp/build.rs
++++ b/apps/larp/build.rs
+@@ -111,6 +111,19 @@ fn main() {
+     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
+         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
++        for symbol in [
++            "larp_mod_overlay_claim_v1",
++            "larp_mod_overlay_submit_v1",
++            "larp_mod_overlay_hide_v1",
++            "larp_mod_overlay_recorded_v1",
++            "larp_mod_overlay_release_v1",
++            "larp_mod_overlay_image_v1",
++            "larp_mod_overlay_layout_v1",
++            "larp_mod_overlay_pointer_v1",
++            "larp_mod_overlay_input_v1",
++        ] {
++            println!("cargo:rustc-link-arg-bins=/EXPORT:{symbol}");
++        }
+         // A `winmm.dll` proxy beside the program is loaded by `mods::load_all`,
+         // not while Windows starts the process: mods that read the host's
+         // name then see `LARP_HOST_NAME` (`src/host_name.rs`).
+diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
+index 2ea6ba0..c0d4194 100644
+--- a/apps/larp/src/main.rs
++++ b/apps/larp/src/main.rs
+@@ -37,6 +37,8 @@ mod host_name;
+ mod hud_virtual;
+ mod inspect;
+ mod mips;
++#[cfg(windows)]
++mod mod_overlay;
+ mod mods;
+ #[cfg(windows)]
+ mod nvprofile;
+diff --git a/apps/larp/src/mod_overlay.rs b/apps/larp/src/mod_overlay.rs
+new file mode 100644
+index 0000000..033b51a
+--- /dev/null
++++ b/apps/larp/src/mod_overlay.rs
+@@ -0,0 +1,139 @@
++//! Versioned native-mod overlay exports. All failures return zero. The bridge
++//! only accepts copied, bounded text and pixels, never GPU objects or
++//! callbacks.
++
++use larp_gpu::overlay::mod_overlay as overlay;
++
++fn guarded(f: impl FnOnce() -> u64 + std::panic::UnwindSafe) -> u64 {
++    std::panic::catch_unwind(f).unwrap_or(0)
++}
++
++/// Claims the host's exclusive mod text slot; zero means unavailable.
++#[unsafe(no_mangle)]
++pub extern "C" fn larp_mod_overlay_claim_v1() -> u64 {
++    guarded(overlay::claim)
++}
++
++/// Copies and submits a bounded text panel, returning its generation or zero.
++///
++/// # Safety
++/// A native caller must supply a readable, immutable region of `len` bytes
++/// for the duration of this call. No pointer is retained. As with other
++/// same-process native APIs, arbitrary invalid non-null pointers are not safe.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn larp_mod_overlay_submit_v1(owner: u64, bytes: *const u8, len: u32) -> u64 {
++    if bytes.is_null() || len == 0 || len as usize > overlay::MAX_BYTES {
++        return 0;
++    }
++    guarded(|| {
++        // SAFETY: the trusted native caller guarantees the region's validity
++        // and lifetime; length is bounded above and the pointer is non-null.
++        let payload = unsafe { std::slice::from_raw_parts(bytes, len as usize) };
++        overlay::submit(owner, payload)
++    })
++}
++
++/// Hides the owner's panel without releasing its claim.
++#[unsafe(no_mangle)]
++pub extern "C" fn larp_mod_overlay_hide_v1(owner: u64) -> u64 {
++    guarded(|| u64::from(overlay::hide(owner)))
++}
++
++/// Returns one for the owner's exact, freshly recorded generation.
++#[unsafe(no_mangle)]
++pub extern "C" fn larp_mod_overlay_recorded_v1(owner: u64, generation: u64) -> u64 {
++    guarded(|| u64::from(overlay::recorded(owner, generation)))
++}
++
++/// Hides the owner's panel and relinquishes its claim.
++#[unsafe(no_mangle)]
++pub extern "C" fn larp_mod_overlay_release_v1(owner: u64) -> u64 {
++    guarded(|| u64::from(overlay::release(owner)))
++}
++
++/// [`larp_mod_overlay_submit_v1`] with a picture below the text: `width` x
++/// `height` RGBA pixels, rows top to bottom.
++///
++/// # Safety
++/// As for [`larp_mod_overlay_submit_v1`], for both regions: `len` readable
++/// bytes at `bytes`, and `width * height * 4` at `rgba`. Neither is retained.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn larp_mod_overlay_image_v1(
++    owner: u64,
++    bytes: *const u8,
++    len: u32,
++    rgba: *const u8,
++    width: u32,
++    height: u32,
++) -> u64 {
++    let side = overlay::MAX_IMAGE_SIDE;
++    if bytes.is_null() || len == 0 || len as usize > overlay::MAX_BYTES {
++        return 0;
++    }
++    if rgba.is_null() || width == 0 || height == 0 || width > side || height > side {
++        return 0;
++    }
++    guarded(|| {
++        // SAFETY: the trusted native caller guarantees both regions for the
++        // call; their lengths are bounded above and the pointers non-null.
++        let (text, pixels) = unsafe {
++            (
++                std::slice::from_raw_parts(bytes, len as usize),
++                std::slice::from_raw_parts(rgba, width as usize * height as usize * 4),
++            )
++        };
++        overlay::submit_image(owner, text, pixels, width, height)
++    })
++}
++
++/// Writes where the owner's picture was last drawn into `out`: x, y, width and
++/// height on the output, the output's width and height, and the panel's scale
++/// in thousandths. Returns one if written.
++///
++/// # Safety
++/// `out` must be writable for seven `u32`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn larp_mod_overlay_layout_v1(owner: u64, out: *mut u32) -> u64 {
++    if out.is_null() {
++        return 0;
++    }
++    guarded(|| {
++        let Some(at) = overlay::layout(owner) else {
++            return 0;
++        };
++        let values = [at.x, at.y, at.width, at.height, at.output_width, at.output_height, at.scale_milli];
++        // SAFETY: the caller's seven values.
++        unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len()) };
++        1
++    })
++}
++
++/// Keeps `count` virtual keys at `keys` from the title, or with `all` nonzero
++/// every key and controller; lapses unless repeated, and an empty hold ends it.
++///
++/// # Safety
++/// `keys` must be readable for `count` bytes during this call, or null with a
++/// zero `count`. It is not retained.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn larp_mod_overlay_input_v1(owner: u64, all: u32, keys: *const u8, count: u32) -> u64 {
++    if count as usize > overlay::MAX_HELD_KEYS || (keys.is_null() && count != 0) {
++        return 0;
++    }
++    guarded(|| {
++        let keys = if count == 0 {
++            &[][..]
++        } else {
++            // SAFETY: the trusted native caller guarantees the region for the
++            // call; its length is bounded above and the pointer non-null.
++            unsafe { std::slice::from_raw_parts(keys, count as usize) }
++        };
++        u64::from(overlay::hold_input(owner, all != 0, keys))
++    })
++}
++
++/// Asks for the pointer (nonzero) or gives it back; a request lapses unless
++/// repeated.
++#[unsafe(no_mangle)]
++pub extern "C" fn larp_mod_overlay_pointer_v1(owner: u64, wanted: u32) -> u64 {
++    guarded(|| u64::from(overlay::want_pointer(owner, wanted != 0)))
++}
+diff --git a/crates/larp-gpu/src/overlay.rs b/crates/larp-gpu/src/overlay.rs
+index 4558179..6888129 100644
+--- a/crates/larp-gpu/src/overlay.rs
++++ b/crates/larp-gpu/src/overlay.rs
+@@ -1,8 +1,8 @@
+ //! Panels of text the layer draws over the frame it presents: the settings
+ //! menu (`larp_hle::settings`) in the middle, the performance panel
+ //! ([`perf`]) in the top left corner, and the pipelines' progress
+-//! (`crate::pipeline`) in the middle of the top, each shown and hidden on
+-//! its own.
++//! (`crate::pipeline`) in the middle of the top, and a native mod's panel
++//! ([`mod_overlay`]) at the top right, each shown and hidden on its own.
+ //! Drawn on the host side, at the output size, after the title's frame is
+ //! copied into the swap chain's buffer.
+ //!
+@@ -15,6 +15,7 @@
+ //! on the recording threads.
+ 
+ mod font;
++pub mod mod_overlay;
+ pub mod perf;
+ mod painted;
+ pub mod panels;
+@@ -144,15 +145,17 @@ impl Panel {
+ 
+ /// A place a panel is drawn at, each with a panel of its own: the middle
+ /// of the output (the menu's, [`show`]), its top left corner
+-/// ([`show_in_corner`]) and the middle of its top ([`show_at_top`]).
++/// ([`show_in_corner`]), the middle of its top ([`show_at_top`]), and the
++/// top right corner, kept for the native mod overlay API.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ enum Place {
+     Middle = 0,
+     Corner = 1,
+     Top = 2,
++    Mod = 3,
+ }
+ 
+-const PLACES: [Place; 3] = [Place::Middle, Place::Corner, Place::Top];
++const PLACES: [Place; 4] = [Place::Middle, Place::Corner, Place::Top, Place::Mod];
+ 
+ /// A place's panel: its active visibility epoch (`0` when hidden) and the
+ /// panel with its number (one more at each show, over all places).
+@@ -185,9 +188,11 @@ enum Content {
+     Panel(Panel),
+     Painted(Painter),
+     Small(painted::Small),
++    /// A native mod's text with its own picture below (the mod slot only).
++    Figure(Panel, Arc<mod_overlay::Figure>),
+ }
+ 
+-static SLOTS: [Slot; 3] = [const { Slot::empty() }; 3];
++static SLOTS: [Slot; 4] = [const { Slot::empty() }; 4];
+ /// Whether any panel shows: the one thing the present reads while none does.
+ static SHOWN: AtomicBool = AtomicBool::new(false);
+ /// Held while a place's flag and [`SHOWN`] change together, so that one
+@@ -199,7 +204,7 @@ fn put(place: Place, panel: Panel) {
+     put_content(place, Content::Panel(panel));
+ }
+ 
+-fn put_content(place: Place, panel: Content) {
++fn put_content(place: Place, panel: Content) -> u64 {
+     let slot = &SLOTS[place as usize];
+     let content = Arc::new(panel);
+     // Writers take CHANGING before the slot. Readers only snapshot the slot.
+@@ -214,6 +219,7 @@ fn put_content(place: Place, panel: Content) {
+     SHOWN.store(true, Ordering::Release);
+     drop(changing);
+     drop(old);
++    number
+ }
+ 
+ fn take_away(place: Place) {
+@@ -668,6 +674,30 @@ unsafe fn encode_rows<const N: usize>(
+ /// the window stretches the swap chain's buffer to another shape (a monitor wider than
+ /// 16:9), and the title's picture is drawn narrower to make up for it
+ /// (`planes::aspect_viewport`); so is a panel, or the window would stretch it.
++/// `figure` under `text`, on the panel's background.
++fn stacked(text: &Picture, figure: &mod_overlay::Figure) -> Option<Picture> {
++    let width = text.width.max(figure.width);
++    let height = text.height.checked_add(figure.height)?;
++    let mut pixels = vec![BACKGROUND; width as usize * height as usize];
++    for y in 0..text.height as usize {
++        let from = y * text.width as usize;
++        let to = y * width as usize;
++        pixels[to..to + text.width as usize].copy_from_slice(&text.pixels[from..from + text.width as usize]);
++    }
++    for y in 0..figure.height as usize {
++        let row = (text.height as usize + y) * width as usize;
++        let from = y * figure.width as usize;
++        for (pixel, &[r, g, b, a]) in pixels[row..row + figure.width as usize]
++            .iter_mut()
++            .zip(&figure.pixels[from..from + figure.width as usize])
++        {
++            let (a, top, under) = (u32::from(a), [r, g, b], *pixel);
++            *pixel = std::array::from_fn(|n| ((u32::from(top[n]) * a + u32::from(under[n]) * (255 - a) + 127) / 255) as u8);
++        }
++    }
++    Some(Picture { width, height, pixels, rgba: None })
++}
++
+ fn squeeze(picture: Picture, fx: f32, fy: f32) -> Picture {
+     let (w, h) = (picture.width as usize, picture.height as usize);
+     let nw = ((w as f32 * fx).round() as usize).clamp(1, w.max(1));
+@@ -1074,7 +1104,7 @@ mod copy {
+ 
+     use super::{
+         Content, Look, PLACES, Panel, Picture, Place, SLOTS, Slot, Texel, encode, raster, scale, size, squeeze,
+-        squeeze_of, use_system_font,
++        squeeze_of, stacked, use_system_font,
+     };
+ 
+     // Off-thread panel rasterization and encoding adapted from
+@@ -1143,6 +1173,9 @@ mod copy {
+         height: u32,
+         pitch: u32,
+         inset: u32,
++        /// A mod's picture inside this drawing: its top, width and height in
++        /// the drawing's pixels, and the text's scale in thousandths.
++        figure: Option<[u32; 4]>,
+     }
+ 
+     fn render(job: &Job) -> Option<Encoded> {
+@@ -1156,15 +1189,34 @@ mod copy {
+             // alpha through resampling and discard it only for solid output.
+             Some((Picture { width, height, pixels: Vec::new(), rgba: Some(pixels) }, 0))
+         };
++        // The mod figure's size before squeezing, where it fit the output.
++        let mut figured = None;
+         let (picture, inset) = match &*job.content {
+             Content::Panel(panel) => {
+                 draw_place(job.place, panel, (o.width, o.height), scale, use_system_font(o.language))?
+             }
+             Content::Small(small) => painted(small.paint(o.height, scale))?,
+             Content::Painted(paint) => painted(paint(o.width, o.height)?)?,
++            Content::Figure(panel, figure) => {
++                let (text, inset) = draw_place(job.place, panel, (o.width, o.height), scale, use_system_font(o.language))?;
++                // The picture is left out where it does not fit the output.
++                let picture = match stacked(&text, figure) {
++                    Some(both) if both.height + 2 * inset <= o.height && both.width + 2 * inset <= o.width => {
++                        figured = Some((figure.width, figure.height));
++                        both
++                    }
++                    _ => text,
++                };
++                (picture, inset)
++            }
+         };
+         let picture = squeeze(picture, o.squeeze.0 as f32 / 4096.0, o.squeeze.1 as f32 / 4096.0);
+         let (width, height) = (picture.width, picture.height);
++        let figure = figured.and_then(|(wide, tall): (u32, u32)| {
++            let wide = (wide as f32 * o.squeeze.0 as f32 / 4096.0).round() as u32;
++            let tall = (tall as f32 * o.squeeze.1 as f32 / 4096.0).round() as u32;
++            (height > tall).then_some([height - tall, wide, tall, (scale * 1000.0).round() as u32])
++        });
+         let (bytes, pitch) = if o.mode == Mode::Blend {
+             (picture.rgba?.into_flattened(), width.checked_mul(4)?)
+         } else {
+@@ -1176,7 +1228,7 @@ mod copy {
+             unsafe { encode(&picture, texel, bytes.as_mut_ptr(), pitch as usize) };
+             (bytes, pitch)
+         };
+-        Some(Encoded { number: job.number, bytes, width, height, pitch, inset })
++        Some(Encoded { number: job.number, bytes, width, height, pitch, inset, figure })
+     }
+ 
+     /// Only the latest request per place matters. The previous picture may
+@@ -1451,6 +1503,7 @@ mod copy {
+                 height: 1,
+                 pitch: 4,
+                 inset: 0,
++                figure: None,
+             }
+         }
+ 
+@@ -2045,6 +2098,9 @@ mod copy {
+         footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+         inset: u32,
+         blend: bool,
++        /// The number of the panel in the buffer, and a mod's figure in it.
++        number: u64,
++        figure: Option<[u32; 4]>,
+     }
+ 
+     impl<S> Clone for Snapshot<S> {
+@@ -2055,6 +2111,8 @@ mod copy {
+                 footprint: self.footprint,
+                 inset: self.inset,
+                 blend: self.blend,
++                number: self.number,
++                figure: self.figure,
+             }
+         }
+     }
+@@ -2074,6 +2132,7 @@ mod copy {
+         inset: u32,
+         /// The buffer holds RGBA blended over the frame, not a texture copied.
+         blend: bool,
++        figure: Option<[u32; 4]>,
+     }
+ 
+     /// Pops an idle pooled slot (`Arc::strong_count == 1`) whose capacity fits
+@@ -2108,7 +2167,7 @@ mod copy {
+ 
+     impl<S> Drawn<S> {
+         fn new(output: Output) -> Self {
+-            Self { output, buffer: None, pool: Vec::new(), number: 0, inset: 0, blend: false }
++            Self { output, buffer: None, pool: Vec::new(), number: 0, inset: 0, blend: false, figure: None }
+         }
+ 
+         fn for_output(&mut self, output: Output) {
+@@ -2125,6 +2184,8 @@ mod copy {
+                 footprint: *footprint,
+                 inset: self.inset,
+                 blend: self.blend,
++                number: self.number,
++                figure: self.figure,
+             })
+         }
+     }
+@@ -2149,6 +2210,7 @@ mod copy {
+             self.buffer = Some((slot, footprint));
+             self.number = panel.number;
+             self.inset = panel.inset;
++            self.figure = panel.figure;
+             Some(())
+         }
+ 
+@@ -2242,7 +2304,7 @@ mod copy {
+                 (s > 0).then_some(())?;
+                 Some((raster(panel, Look::menu(s), system_font), 0))
+             }
+-            Place::Corner | Place::Top => {
++            Place::Corner | Place::Top | Place::Mod => {
+                 let look = Look::corner(corner);
+                 let (w, h) = size(panel, &look);
+                 (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height).then_some(())?;
+@@ -2402,7 +2464,8 @@ mod copy {
+             target,
+             |content| {
+                 let mode = match content {
+-                    Content::Panel(_) => Mode::Text,
++                    // The mod's figure is already laid on the panel's background.
++                    Content::Panel(_) | Content::Figure(..) => Mode::Text,
+                     _ if super::blend::ready(host, format) => Mode::Blend,
+                     _ => Mode::Solid,
+                 };
+@@ -2451,6 +2514,7 @@ mod copy {
+             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
+             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
+             Place::Top => ((width - f.Width) / 2, inset),
++            Place::Mod => (width - f.Width - inset, inset),
+         };
+         let from = D3D12_TEXTURE_COPY_LOCATION {
+             // SAFETY: a borrowed pointer the location never releases.
+@@ -2468,6 +2532,20 @@ mod copy {
+         // holds the footprint at (x, y); the caller keeps the buffer until
+         // the list has run.
+         unsafe { list.CopyTextureRegion(&to, x, y, 0, &from, None) };
++        if place == Place::Mod {
++            super::mod_overlay::note_layout(snap.figure.map_or_else(Default::default, |[top, w, h, scale_milli]| {
++                super::mod_overlay::Layout {
++                    x,
++                    y: y + top,
++                    width: w,
++                    height: h,
++                    output_width: width,
++                    output_height: height,
++                    scale_milli,
++                }
++            }));
++            super::mod_overlay::note_recorded(snap.number);
++        }
+         Some(Held(snap.slot))
+     }
+ 
+@@ -2934,7 +3012,7 @@ mod tests {
+         };
+         let mut corner_pic = None;
+         let mut top_pic = None;
+-        for place in [super::Place::Middle, super::Place::Corner, super::Place::Top] {
++        for place in super::PLACES {
+             let (ru_pic, ru_inset) = super::copy::draw_place(place, &panel, (1920, 1080), 0.75, true).expect("fits");
+             let (bitmap_pic, bitmap_inset) = super::copy::draw_place(place, &panel, (1920, 1080), 0.75, false).expect("fits");
+             assert_eq!(ru_inset, bitmap_inset);
+diff --git a/crates/larp-gpu/src/overlay/mod_overlay.rs b/crates/larp-gpu/src/overlay/mod_overlay.rs
+new file mode 100644
+index 0000000..7277efa
+--- /dev/null
++++ b/crates/larp-gpu/src/overlay/mod_overlay.rs
+@@ -0,0 +1,444 @@
++//! One independently owned panel for native mods: text, and optionally a
++//! picture the mod painted below it. The client never receives a renderer
++//! pointer or a callback on a present thread. A mod can also ask for the
++//! pointer, so that the player can click and drag on its picture.
++
++use super::{Band, Content, Panel, Place, Row, Span, Tone, put_content, take_away};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++use std::sync::{Arc, Mutex, OnceLock};
++use std::time::Instant;
++
++/// Maximum length of a submitted panel's byte buffer.
++pub const MAX_BYTES: usize = 2048;
++const MAX_ROWS: usize = 14;
++const MAX_COLUMNS: usize = 60;
++const FRESH_MS: u64 = 750;
++/// Largest side of a submitted picture, in pixels.
++pub const MAX_IMAGE_SIDE: u32 = 1024;
++
++/// A mod's own picture, drawn below its text: RGBA rows, straight alpha.
++pub(super) struct Figure {
++    pub(super) width: u32,
++    pub(super) height: u32,
++    pub(super) pixels: Vec<[u8; 4]>,
++}
++
++/// Where the picture was last drawn, in the output's pixels, the output's
++/// size, and the panel's scale in thousandths.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
++pub struct Layout {
++    pub x: u32,
++    pub y: u32,
++    pub width: u32,
++    pub height: u32,
++    pub output_width: u32,
++    pub output_height: u32,
++    pub scale_milli: u32,
++}
++
++// Written under the Mod slot's DRAWN lock, read by the mod's thread. Sixteen
++// bits each are enough for any output.
++static PLACED: AtomicU64 = AtomicU64::new(0);
++static OUTPUT: AtomicU64 = AtomicU64::new(0);
++static SCALE_MILLI: AtomicU64 = AtomicU64::new(0);
++/// Until when (ms on the clock) the owner wants the pointer. It lapses by
++/// itself, so a mod that stops asking does not keep the mouse from the title.
++static POINTER_UNTIL: AtomicU64 = AtomicU64::new(0);
++/// Keyboard input the owner keeps from the title, lapsing as the pointer
++/// does: until when, whether all of it, and else which virtual keys.
++static HOLD_UNTIL: AtomicU64 = AtomicU64::new(0);
++static HOLD_ALL: AtomicBool = AtomicBool::new(false);
++static HOLD_KEYS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
++/// Most virtual keys a mod can name in one hold.
++pub const MAX_HELD_KEYS: usize = 32;
++
++/// A claim and its current panel generation (zero means hidden). Never held
++/// across GPU calls or acquired by the present thread.
++#[derive(Default)]
++struct State {
++    next: u64,
++    owner: u64,
++    generation: u64,
++}
++
++static STATE: Mutex<State> = Mutex::new(State {
++    next: 0,
++    owner: 0,
++    generation: 0,
++});
++static CURRENT: AtomicU64 = AtomicU64::new(0);
++// The Mod slot's existing DRAWN lock serializes receipt writers, including
++// normal and generated presents. The present path takes no new locks. Publish
++// the timestamp before its generation; readers validate the exact generation
++// under STATE, and a superseded generation cannot acknowledge its successor.
++static RECEIPT_GENERATION: AtomicU64 = AtomicU64::new(0);
++static RECEIPT_MS: AtomicU64 = AtomicU64::new(0);
++static CLOCK: OnceLock<Instant> = OnceLock::new();
++
++fn millis() -> u64 {
++    // The clock is initialized by claim, before any valid panel is submitted.
++    CLOCK.get().map_or(0, |start| {
++        u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
++    })
++}
++
++fn fresh(now: u64, at: u64) -> bool {
++    now.checked_sub(at).is_some_and(|age| age < FRESH_MS)
++}
++
++fn parse(bytes: &[u8]) -> Option<Panel> {
++    if bytes.is_empty() || bytes.len() > MAX_BYTES {
++        return None;
++    }
++    let mut columns = 0;
++    let mut rows = Vec::new();
++    for line in bytes.split(|&b| b == b'\n') {
++        let (&kind, text) = line.split_first()?;
++        if rows.len() == MAX_ROWS
++            || text.is_empty()
++            || text.len() > MAX_COLUMNS
++            || !text.iter().all(|b| (b' '..=b'~').contains(b))
++        {
++            return None;
++        }
++        let (band, tone) = match kind {
++            b'H' => (Band::Title, Tone::Rgb([170, 238, 93])),
++            b'S' => (Band::Selected, Tone::Text),
++            b'T' => (Band::Plain, Tone::Text),
++            b'D' => (Band::Plain, Tone::Dim),
++            b'W' => (Band::Plain, Tone::Rgb([255, 187, 78])),
++            _ => return None,
++        };
++        columns = columns.max(text.len());
++        rows.push(Row {
++            band,
++            spans: vec![Span {
++                column: 0,
++                text: std::str::from_utf8(text).ok()?.into(),
++                tone,
++            }],
++        });
++    }
++    Some(Panel {
++        columns: columns as u16,
++        rows,
++    })
++}
++
++/// Claims the slot exclusively. Zero means it is already owned.
++pub fn claim() -> u64 {
++    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
++    if state.owner != 0 {
++        return 0;
++    }
++    let Some(next) = state.next.checked_add(1) else {
++        return 0;
++    };
++    state.next = next;
++    state.owner = next;
++    let _ = CLOCK.get_or_init(Instant::now);
++    next
++}
++
++/// Replaces the owner's panel with a validated, copied snapshot. Returns a
++/// generation to poll; malformed input and other owners do not change it.
++pub fn submit(owner: u64, bytes: &[u8]) -> u64 {
++    let Some(panel) = parse(bytes) else {
++        return 0;
++    };
++    show(owner, Content::Panel(panel))
++}
++
++/// [`submit`] with a picture of `width` x `height` RGBA pixels below the text.
++pub fn submit_image(owner: u64, bytes: &[u8], rgba: &[u8], width: u32, height: u32) -> u64 {
++    if width == 0 || height == 0 || width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE {
++        return 0;
++    }
++    if rgba.len() != width as usize * height as usize * 4 {
++        return 0;
++    }
++    let Some(panel) = parse(bytes) else {
++        return 0;
++    };
++    let pixels = rgba.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect();
++    show(owner, Content::Figure(panel, Arc::new(Figure { width, height, pixels })))
++}
++
++fn show(owner: u64, content: Content) -> u64 {
++    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
++    if owner == 0 || state.owner != owner {
++        return 0;
++    }
++    let generation = put_content(Place::Mod, content);
++    state.generation = generation;
++    CURRENT.store(generation, Ordering::Release);
++    generation
++}
++
++/// Hides the current panel without surrendering the claim.
++pub fn hide(owner: u64) -> bool {
++    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
++    if owner == 0 || state.owner != owner {
++        return false;
++    }
++    CURRENT.store(0, Ordering::Release);
++    take_away(Place::Mod);
++    state.generation = 0;
++    PLACED.store(0, Ordering::Release);
++    true
++}
++
++/// Releases the slot, invalidating every previous ticket and the old owner.
++pub fn release(owner: u64) -> bool {
++    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
++    if owner == 0 || state.owner != owner {
++        return false;
++    }
++    CURRENT.store(0, Ordering::Release);
++    take_away(Place::Mod);
++    state.generation = 0;
++    state.owner = 0;
++    PLACED.store(0, Ordering::Release);
++    POINTER_UNTIL.store(0, Ordering::Release);
++    HOLD_UNTIL.store(0, Ordering::Release);
++    true
++}
++
++/// The owner keeps `keys` (Windows virtual keys) from the title, or with
++/// `all` every key and controller, as the host's own menu does. A hold lasts
++/// [`FRESH_MS`], so it has to be repeated; an empty one ends it.
++pub fn hold_input(owner: u64, all: bool, keys: &[u8]) -> bool {
++    let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
++    if owner == 0 || state.owner != owner || keys.len() > MAX_HELD_KEYS {
++        return false;
++    }
++    let mut mask = [0u64; 4];
++    for &key in keys {
++        mask[usize::from(key >> 6)] |= 1 << (key & 63);
++    }
++    for (held, bits) in HOLD_KEYS.iter().zip(mask) {
++        held.store(bits, Ordering::Release);
++    }
++    HOLD_ALL.store(all, Ordering::Release);
++    let until = if all || !keys.is_empty() { millis().saturating_add(FRESH_MS) } else { 0 };
++    HOLD_UNTIL.store(until, Ordering::Release);
++    true
++}
++
++fn holding() -> bool {
++    let until = HOLD_UNTIL.load(Ordering::Acquire);
++    until != 0 && millis() < until
++}
++
++/// Whether a mod keeps every input from the title now.
++pub fn input_held() -> bool {
++    HOLD_ALL.load(Ordering::Acquire) && holding()
++}
++
++/// Whether a mod keeps this virtual key from the title now.
++pub fn key_held(key: u8) -> bool {
++    HOLD_KEYS[usize::from(key >> 6)].load(Ordering::Acquire) & (1 << (key & 63)) != 0 && holding()
++}
++
++/// The owner asks for the pointer (`wanted`) or gives it back. Asking lasts
++/// [`FRESH_MS`], so it has to be repeated while the picture is up.
++pub fn want_pointer(owner: u64, wanted: bool) -> bool {
++    let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
++    if owner == 0 || state.owner != owner {
++        return false;
++    }
++    let until = if wanted { millis().saturating_add(FRESH_MS) } else { 0 };
++    POINTER_UNTIL.store(until, Ordering::Release);
++    true
++}
++
++/// Whether a mod is asking for the pointer now: the host lets the mouse go as
++/// it does for its own menu.
++pub fn pointer_wanted() -> bool {
++    let until = POINTER_UNTIL.load(Ordering::Acquire);
++    until != 0 && millis() < until
++}
++
++/// Where the owner's picture stands on the output, or none before it was drawn.
++pub fn layout(owner: u64) -> Option<Layout> {
++    let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
++    if owner == 0 || state.owner != owner {
++        return None;
++    }
++    let placed = PLACED.load(Ordering::Acquire);
++    if placed == 0 {
++        return None;
++    }
++    let output = OUTPUT.load(Ordering::Acquire);
++    let part = |v: u64, n: u32| ((v >> (16 * n)) & 0xFFFF) as u32;
++    Some(Layout {
++        x: part(placed, 0),
++        y: part(placed, 1),
++        width: part(placed, 2),
++        height: part(placed, 3),
++        output_width: part(output, 0),
++        output_height: part(output, 1),
++        scale_milli: SCALE_MILLI.load(Ordering::Acquire) as u32,
++    })
++}
++
++/// Notes where the current panel's picture was recorded (all zero: it has none).
++pub(super) fn note_layout(layout: Layout) {
++    let pack = |v: [u32; 4]| v.iter().rev().fold(0u64, |all, &n| all << 16 | u64::from(n.min(0xFFFF)));
++    OUTPUT.store(pack([layout.output_width, layout.output_height, 0, 0]), Ordering::Release);
++    SCALE_MILLI.store(u64::from(layout.scale_milli), Ordering::Release);
++    PLACED.store(pack([layout.x, layout.y, layout.width, layout.height]), Ordering::Release);
++}
++
++/// Called only after the current Mod panel's copy is recorded into a command
++/// list, with the Mod slot's existing DRAWN lock held. This is not a GPU
++/// fence, swap-chain completion or scanout guarantee.
++pub(super) fn note_recorded(generation: u64) {
++    if is_current(generation) {
++        RECEIPT_MS.store(millis(), Ordering::Relaxed);
++        RECEIPT_GENERATION.store(generation, Ordering::Release);
++    }
++}
++
++pub(super) fn is_current(generation: u64) -> bool {
++    generation != 0 && CURRENT.load(Ordering::Acquire) == generation
++}
++
++/// True for the current owner's exact, freshly recorded generation only.
++pub fn recorded(owner: u64, generation: u64) -> bool {
++    let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
++    if owner == 0
++        || state.owner != owner
++        || generation == 0
++        || state.generation != generation
++        || RECEIPT_GENERATION.load(Ordering::Acquire) != generation
++    {
++        return false;
++    }
++    // Sample the receipt before the clock so a concurrent refresh at a
++    // millisecond boundary cannot be mistaken for a timestamp in the future.
++    let at = RECEIPT_MS.load(Ordering::Acquire);
++    fresh(millis(), at)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn bounded_syntax_and_tones() {
++        let panel = parse(b"HExample\nSChosen\nTDetails\nDNote\nWWarning").unwrap();
++        assert_eq!(panel.columns, 7);
++        assert_eq!(panel.rows.len(), 5);
++        assert_eq!(panel.rows[0].band, Band::Title);
++        assert_eq!(panel.rows[1].band, Band::Selected);
++        assert_eq!(panel.rows[3].spans[0].tone, Tone::Dim);
++        for invalid in [
++            b"".as_slice(),
++            b"XUnknown",
++            b"T",
++            b"Tbad\r",
++            b"Tbad\x00",
++            b"Tbad\xFF",
++            b"Tline\n",
++        ] {
++            assert!(parse(invalid).is_none());
++        }
++        assert!(parse(&[b'T'; MAX_COLUMNS + 1]).is_some());
++        assert!(parse(&[b'T'; MAX_COLUMNS + 2]).is_none());
++        assert!(parse(&vec![b'T'; MAX_BYTES + 1]).is_none());
++        assert!(parse(vec!["Trow"; MAX_ROWS].join("\n").as_bytes()).is_some());
++        assert!(parse(vec!["Trow"; MAX_ROWS + 1].join("\n").as_bytes()).is_none());
++    }
++
++    /// The tests below claim the one slot, so they take turns.
++    static SLOT: Mutex<()> = Mutex::new(());
++
++    #[test]
++    fn pictures_pointer_and_layout_belong_to_the_owner() {
++        let _turn = SLOT.lock().unwrap_or_else(|e| e.into_inner());
++        let owner = claim();
++        assert_ne!(owner, 0);
++        let pixels = [255u8; 2 * 3 * 4];
++        assert_ne!(submit_image(owner, b"Tgraph", &pixels, 2, 3), 0);
++        for (bytes, rgba, w, h) in [
++            (b"Tgraph".as_slice(), &pixels[..], 3, 3),
++            (b"Tgraph", &pixels[..], 0, 3),
++            (b"Tgraph", &pixels[..], MAX_IMAGE_SIDE + 1, 1),
++            (b"Xgraph", &pixels[..], 2, 3),
++        ] {
++            assert_eq!(submit_image(owner, bytes, rgba, w, h), 0);
++        }
++        assert_eq!(submit_image(owner + 1, b"Tgraph", &pixels, 2, 3), 0);
++
++        assert_eq!(layout(owner), None);
++        let at = Layout { x: 1500, y: 260, width: 360, height: 250, output_width: 1920, output_height: 1080, scale_milli: 750 };
++        note_layout(at);
++        assert_eq!(layout(owner), Some(at));
++        assert_eq!(layout(owner + 1), None);
++
++        // Keys kept from the title: only the owner's, only those named, and
++        // all of them only when asked for.
++        assert!(!input_held() && !key_held(0x26));
++        assert!(!hold_input(owner + 1, true, &[0x26]));
++        assert!(!hold_input(owner, false, &[0; MAX_HELD_KEYS + 1]));
++        assert!(!input_held() && !key_held(0x26));
++        assert!(hold_input(owner, false, &[0x26, 0xA4]));
++        assert!(!input_held());
++        assert!(key_held(0x26) && key_held(0xA4) && !key_held(b'W') && !key_held(0x27));
++        assert!(hold_input(owner, true, &[]));
++        assert!(input_held() && !key_held(0x26));
++        assert!(hold_input(owner, false, &[]));
++        assert!(!input_held() && !key_held(0x26));
++        assert!(hold_input(owner, true, &[0x26]));
++
++        assert!(!pointer_wanted());
++        assert!(!want_pointer(owner + 1, true));
++        assert!(!pointer_wanted());
++        assert!(want_pointer(owner, true));
++        assert!(pointer_wanted());
++        assert!(want_pointer(owner, false));
++        assert!(!pointer_wanted());
++        assert!(want_pointer(owner, true));
++        assert!(release(owner));
++        assert!(!pointer_wanted());
++        assert!(!input_held() && !key_held(0x26));
++        assert_eq!(layout(owner), None);
++    }
++
++    #[test]
++    fn exclusive_owner_fresh_exact_generation_and_release() {
++        let _turn = SLOT.lock().unwrap_or_else(|e| e.into_inner());
++        let owner = claim();
++        assert_ne!(owner, 0);
++        assert_eq!(claim(), 0);
++        assert_eq!(submit(0, b"Tinvalid"), 0);
++        let first = submit(owner, b"Tfirst");
++        assert_ne!(first, 0);
++        assert!(!recorded(owner, first));
++        note_recorded(first);
++        assert!(recorded(owner, first));
++        assert!(!recorded(owner + 1, first));
++        assert_eq!(submit(owner, b"Xinvalid"), 0);
++        assert!(recorded(owner, first));
++        let second = submit(owner, b"Tsecond");
++        assert_ne!(first, second);
++        note_recorded(first);
++        assert!(!recorded(owner, second));
++        note_recorded(second);
++        assert!(recorded(owner, second));
++        assert!(fresh(749, 0));
++        assert!(!fresh(750, 0));
++        assert!(!fresh(0, 1));
++        assert!(!hide(owner + 1));
++        assert!(hide(owner));
++        note_recorded(second);
++        assert!(!recorded(owner, second));
++        assert!(release(owner));
++        let new_owner = claim();
++        assert_ne!(new_owner, owner);
++        assert_eq!(submit(owner, b"Told"), 0);
++        assert!(!release(owner));
++        assert!(release(new_owner));
++    }
++}
+diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
+index 90bc692..5792e14 100644
+--- a/crates/larp-hle/src/modules/gameinput.rs
++++ b/crates/larp-hle/src/modules/gameinput.rs
+@@ -1442,10 +1442,15 @@ impl Hub {
+         };
+         #[cfg(feature = "diagnostics")]
+         let keys = record_keys(keys);
+-        let keys = perf_key(keys);
++        let mut keys = perf_key(keys);
++        // A native mod's own keys are not the title's.
++        keys.retain(|k| !larp_gpu::overlay::mod_overlay::key_held(k.virtual_key));
+         // Neutralise mapped mouse buttons as well as host keys/pads while
+-        // the settings overlay or pipeline prewarm owns input.
+-        let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();
++        // the settings overlay, a native mod's menu or pipeline prewarm owns
++        // input.
++        let blocked = menu_input(&pads, &keys)
++            || larp_gpu::overlay::mod_overlay::input_held()
++            || larp_gpu::pipeline::holding_input();
+         let events = self.state().poll(&self.devices, pads, keys, blocked);
+         stats::polled();
+         self.deliver(events);
+diff --git a/crates/larp-hle/src/modules/gameinput/mouse.rs b/crates/larp-hle/src/modules/gameinput/mouse.rs
+index d848282..895fc95 100644
+--- a/crates/larp-hle/src/modules/gameinput/mouse.rs
++++ b/crates/larp-hle/src/modules/gameinput/mouse.rs
+@@ -3693,6 +3693,10 @@ pub(super) fn retake_after_release() {
+     if hwnd == 0 || !mnk_enabled() {
+         return;
+     }
++    // A native mod holding the pointer keeps it until it gives it back.
++    if larp_gpu::overlay::mod_overlay::pointer_wanted() {
++        return;
++    }
+     if crate::settings::is_open() {
+         // Promote an F10 press observed before the poll thread opened the menu
+         // even when no window message arrives while the menu is open.
+@@ -3820,7 +3824,8 @@ pub fn handle_window_message(
+     } else {
+         crate::mapmouse::active_input_generation()
+     };
+-    let menu_open = crate::settings::is_open();
++    // A native mod's panel that takes clicks lets the mouse go as the menu does.
++    let menu_open = crate::settings::is_open() || larp_gpu::overlay::mod_overlay::pointer_wanted();
+     if menu_open {
+         if owns_capture(target) {
+             set_capture(hwnd, false);
+@@ -4132,6 +4137,7 @@ pub fn handle_window_message(
+                 }
+             } else if !is_repeat
+                 && !menu_open
++                && !u8::try_from(wparam).is_ok_and(larp_gpu::overlay::mod_overlay::key_held)
+                 && !REBIND_CAPTURING.load(Ordering::Relaxed)
+             {
+                 if wparam == 0x74 /* VK_F5 */ {

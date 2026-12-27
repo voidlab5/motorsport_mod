@@ -1,0 +1,9 @@
+motorsport-ref-drivetrain-v1
+# part engine friction wheel shaft capacity, percent of the car's own
+clutch-single 97 104 98 100 100
+clutch-twin 94 109 96 100 133
+clutch-triple 90 113 94 100 160
+flywheel-sports 94 103 98 100 100
+flywheel-semi 87 106 96 100 100
+flywheel-racing 80 109 94 100 100
+propshaft-carbon 100 104 92 80 100
