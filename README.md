@@ -189,6 +189,10 @@ If you build the mod yourself, copy everything in `data/` there. Without the tab
 
 See [building](docs/BUILDING.md).
 
+## License
+
+Copyright (C) 2026 voidlab5. The mod's code is free software under the GNU General Public License, version 3 or any later version; see [LICENSE](LICENSE). It comes with no warranty. The license does not cover the part figures and prices in `data/` or the pictures of the game.
+
 ## Credits
 
 - [VISE](https://github.com/letilav0/VISE) by letilav0 (MIT), the loader and SDK, including its list of actions to block while a menu is open
