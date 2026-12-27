@@ -10,6 +10,8 @@ A driving and tuning mod for game version **1.0.2.1** run through LARP or a rela
 
 If you enjoy it, you can [**buy me a coffee**](https://buymeacoffee.com/nimrodd).
 
+Maintainer: BebopScylla#6755 on Fluxer.
+
 ## Screenshots
 
 | | |
