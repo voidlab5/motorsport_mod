@@ -27,12 +27,19 @@
 #include "native_pairs.hpp"
 #include "shop_ui.hpp"
 #include "hud_paint.hpp"
+#include "perf_timer.hpp"
 #include "drive_camera.hpp"
 #include "wheel_device.hpp"
+#include "wheel_steering.hpp"
+#include "wheel_telemetry_udp.hpp"
+#include "wheel_snapshot.hpp"
+#include <vise_natives.hpp>
 #include "pad_drive.hpp"
 #include <charconv>
 #include <sstream>
 #include <windows.h>
+#include "wheel_keys.hpp"
+#include "drivetrain_events.hpp"
 #include <chrono>
 #include <cmath>
 #include <algorithm>
@@ -48,7 +55,7 @@ using namespace std::chrono_literals;
 // What the dashboard finds once for the car the player sits in.
 struct HudCar {
     vise::NativeHandle vehicle{};
-    uint64_t key{};
+    uint64_t key{},model{};
     std::optional<motorsport::ManualTarget> target;
     uintptr_t tank{};
     bool nitrous{};
@@ -60,6 +67,10 @@ struct State {
     // shop, which is declared first so as to outlive the shop's pages.
     motorsport::ui::Stage stage;
     motorsport::hud::Dash hud;
+    motorsport::perf::Timer perf_timer;
+    motorsport::TrafficOff perf_traffic;
+    bool perf_clear_traffic{};
+    uint32_t perf_rows{};
     HudCar hud_car;
     bool hud_on{},hud_shown{},hud_loaded{},hud_away{};
     // The shop asked for the manual gearbox on or off.
@@ -69,18 +80,36 @@ struct State {
     motorsport::pad::Reader pad_reader;
     motorsport::pad::Commands pad;
     unsigned pad_keys{};
+    unsigned contact_frames{};
+    bool contact_recording{};
+    std::optional<bool> water_natives;
+    uint64_t contact_tick{},contact_report{};
+    motorsport::contact::Feed<vise::NativeHandle> contacts;
     bool pad_on{};
     // The wheel (wheel_plugin.inc): the device, who it belongs to now, and what
     // it asked of the car last.
+    motorsport::wheel::WheelPhysics wheel_physics;
+    motorsport::wheel::WheelSteering wheel_steering;
+    motorsport::telemetry_udp::Sender telemetry_udp;
+    uint16_t telemetry_udp_port{};
     std::optional<motorsport::wheel::Device> wheel;
     motorsport::wheel::Pilot wheel_pilot;
     motorsport::wheel::Controls wheel_controls;
+    motorsport::wheel::UiController wheel_ui_ctrl;
+    motorsport::wheel::UiCommands wheel_ui;
+    motorsport::wheel::KeyBridge wheel_keys;
+    std::bitset<128> wheel_prev_buttons;
+    int wheel_last_btn{},wheel_pending_paddle{};
+    uint64_t wheel_pending_paddle_at{};
+    bool wheel_open_shop{},wheel_paused{},wheel_reversing{},wheel_kbm{};
+    size_t wheel_pad_actions{};
+    motorsport::drivetrain::ExhaustPopController exhaust_pops;
     HudCar wheel_car;
     uint64_t wheel_model{};
-    bool wheel_wheeled{};
+    bool wheel_wheeled{},wheel_is_bike{};
     int wheel_lever{100},wheel_gear{-1};
     uint32_t wheel_shifts{},wheel_test_ticks{},wheel_test_turned{};
-    float wheel_test_angle{};
+    float wheel_test_angle{},wheel_road_deg{};
     std::chrono::steady_clock::time_point wheel_reported{};
     int hud_key{'N'};
     float hud_width{1920.f},hud_scale{1.f},hud_heading{};
@@ -237,6 +266,9 @@ struct State {
     motorsport::drive::Size drive_size{};
     Clock::time_point drive_head_tried{},drive_moved{};
     motorsport::drive::Lean drive_lean;
+    motorsport::drive::SeatBook drive_seats;
+    bool drive_seats_loaded{},drive_seats_dirty{};
+    Clock::time_point drive_seats_saved{};
     bool drive_first_person{};
     // The title's image, and the heading our cameras last gave its map.
     uintptr_t map_image{};
@@ -1041,6 +1073,7 @@ void see_car(const std::optional<motorsport::VehicleReading>& driver,bool foregr
 #include "drive_camera_plugin.inc"
 #include "hud_plugin.inc"
 #include "wheel_plugin.inc"
+#include "wheel_snapshot.inc"
 // The settings page the garage is on is the one of the five that shows.
 void show_page(std::optional<motorsport::System> page) {
     using motorsport::System;
@@ -1064,6 +1097,7 @@ void VISE_CALL on_tick(void*,double tick_seconds) {
     try {
         namespace io=motorsport::diagnostic_io;
         using motorsport::MenuKey;using motorsport::System;
+        sample_contacts();
         wheel_frame(Clock::now());
         pad_frame(Clock::now());
         if(state.manual)state.manual->frame();
@@ -1209,7 +1243,9 @@ void VISE_CALL on_tick(void*,double tick_seconds) {
         // A chosen look is put back on its car, and a part only looked at taken off.
         const bool look_demand=state.auto_on&&(state.preview||state.put_back||state.bought||
             std::any_of(state.garage.begin(),state.garage.end(),[](const auto& car){return !car.second.looks.empty();}));
-        const bool demand=state.shop_on||state.hud_on||state.pad_on||look_demand||state.shop_test||tune_demand||manual_demand||probe_demand||engine_demand||diff_demand||tyre_demand||brake_demand||suspension_demand||drivetrain_demand||weight_demand||aero_demand||centre_demand||setup_page||parts_demand||native_demand||nitrous_demand||aids_demand;
+        const bool contacts=!state.map_validated&&enabled&&state.manual&&state.contact_frames<motorsport::contact::frame_limit&&
+            io::present(L"enable-wheel-samples")&&!io::present(L"top-speed-cancel");
+        const bool demand=contacts||state.shop_on||state.hud_on||state.pad_on||look_demand||state.shop_test||tune_demand||manual_demand||probe_demand||engine_demand||diff_demand||tyre_demand||brake_demand||suspension_demand||drivetrain_demand||weight_demand||aero_demand||centre_demand||setup_page||parts_demand||native_demand||nitrous_demand||aids_demand;
         const auto gear_input=[&input,page_key]{
             if(!state.manual)return;
             const auto change=state.gears.update(page_key,input.foreground,input.render_fresh,gear_view());
@@ -1374,7 +1410,7 @@ void VISE_CALL on_tick(void*,double tick_seconds) {
 
         }
         publish();
-        if(background&&!state.telemetry_failed){
+        if(background&&!state.telemetry_failed&&motorsport::diagnostic_io::present(L"enable-trace-logs")){
             const double seconds=std::chrono::duration<double>(now-state.start).count();
             const double tick_ms=std::isfinite(tick_seconds)&&tick_seconds>=0?tick_seconds*1000:0;
             if(const auto row=state.telemetry.ingest(seconds,tick_ms,driver))write_row(*row);
@@ -1393,7 +1429,7 @@ void VISE_CALL on_tick(void*,double tick_seconds) {
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host,vise_plugin_info_v1* info) {
     const vise::Host api(host);
     if (const auto status=api.check(); status!=VISE_OK) return status;
-    if (const auto status=vise::fill_info(info,"larp-motorsport","0.38.0","Motorsport reference-style manual gearbox, clutch, revs, and a garage with tuning parts and settings sheets");
+    if (const auto status=vise::fill_info(info,"larp-motorsport","0.39.6","Motorsport reference-style manual gearbox, clutch, revs, and a garage with tuning parts and settings sheets");
         status!=VISE_OK) return status;
     try {
         const auto path=motorsport::plugin_install_path(own_path());
@@ -1426,7 +1462,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host,vise_plugin_info_v1* info) {
             state.stopping=false;
             state.telemetry_failed=false;
             state.map_validated=false;
-            state.start=Clock::now();
+            state.start=Clock::now();state.contact_frames=0;state.contact_recording=false;state.water_natives.reset();state.contacts={};state.contact_tick=state.contact_report=0;
             state.last_sample={};
             state.last_probe={};
             state.telemetry=motorsport::Telemetry{};
@@ -1445,12 +1481,15 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host,vise_plugin_info_v1* info) {
             state.prices.reset();state.car_values={};state.money_on=state.auto_on=state.names_asked=false;state.balance.reset();
             state.offer.reset();state.condition.reset();state.damage.reset();state.worn.clear();state.worn_known.clear();state.on_car.clear();state.preview.reset();state.fitted_items.clear();state.looks_tried.clear();
             state.put_back.reset();state.bought.reset();state.shop_component=state.shop_image=0;
-            state.hud={};state.hud_car={};state.hud_on=state.hud_shown=state.hud_loaded=state.hud_away=false;
-            state.wheel.reset();state.wheel_pilot.reset();state.wheel_controls={};state.wheel_car={};
-            state.wheel_model=0;state.wheel_wheeled=false;state.wheel_lever=100;state.wheel_gear=-1;state.wheel_shifts=state.wheel_test_ticks=state.wheel_test_turned=0;state.wheel_test_angle=0.f;state.wheel_reported={};
+            state.hud={};state.perf_timer={};state.perf_traffic={};state.perf_clear_traffic=false;state.perf_rows=0;state.hud_car={};state.hud_on=state.hud_shown=state.hud_loaded=state.hud_away=false;
+            state.wheel_keys.release_all();
+            state.wheel_steering.idle();state.wheel_physics.idle();state.telemetry_udp.close();state.telemetry_udp_port=0;
+            state.wheel.reset();state.wheel_pilot.reset();state.wheel_controls={};state.wheel_ui_ctrl.reset();state.wheel_ui={};
+            state.wheel_prev_buttons.reset();state.wheel_last_btn=0;state.wheel_pending_paddle=0;state.wheel_pending_paddle_at=0;state.wheel_open_shop=false;state.wheel_paused=false;state.wheel_reversing=false;state.wheel_kbm=false;state.wheel_pad_actions=0;state.exhaust_pops.reset();state.wheel_car={};
+            state.wheel_model=0;state.wheel_wheeled=false;state.wheel_is_bike=false;state.wheel_lever=100;state.wheel_gear=-1;state.wheel_shifts=state.wheel_test_ticks=state.wheel_test_turned=0;state.wheel_test_angle=state.wheel_road_deg=0.f;state.wheel_reported={};
             state.hud_heading_car={};state.hud_cuts=state.hud_brakings=state.hud_max_us=state.hud_sum_us=state.hud_worst_us=state.hud_draws=0;
             state.hud_ticked=state.hud_checked=state.hud_measured=state.hud_saved=state.hud_reported={};
-            state.drive_keys={};state.drive_camera={};state.drive_lean={};state.drive_first_person=false;state.drive_model=0;state.drive_head_car={};state.drive_head.reset();state.map_image=0;state.map_set.reset();
+            state.drive_keys={};state.drive_camera={};state.drive_lean={};state.drive_seats.clear();state.drive_seats_loaded=state.drive_seats_dirty=false;state.drive_seats_saved={};state.drive_first_person=false;state.drive_model=0;state.drive_head_car={};state.drive_head.reset();state.map_image=0;state.map_set.reset();
             state.shop_message.clear();state.shop_vehicle=state.looks_vehicle={};state.shop_vehicle_key=state.real_model=0;
             state.car_kit=state.preview_wanted=state.preview_with=0;state.offer_tries=0;
             state.shop.reset();state.shop_on=state.shop_key_down=state.shop_seen_car=false;state.shop_seen_vehicle={};
@@ -1561,9 +1600,11 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
         if (state.experimental) state.experimental->shutdown_notice();
         if(state.shop)state.shop->shutdown();
         // The kit the dashboard shares with the shop, the map's heading and the metres not yet kept.
+        state.perf_traffic.release(state.host);
         turn_map(false);
         state.stage.release();
         if(state.hud.travelled_changed)(void)motorsport::diagnostic_io::replace(state.dir/"odometer-v1.txt",motorsport::hud::write_travelled(state.hud.travelled));
+        if(state.drive_seats_dirty)(void)motorsport::diagnostic_io::replace(state.dir/"seats-v1.txt",motorsport::drive::write_seat_book(state.drive_seats));
         motorsport::set_shop_open(false);
         if(state.probe)state.probe->stop();
         if(state.audio)state.audio->idle();
@@ -1579,6 +1620,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
         if(state.brakes)state.brakes->idle();
         if(state.suspension)state.suspension->idle();
         // Lets go of the wheel: no force stays on it.
+        state.telemetry_udp.close();
         wheel_off();
         if(state.manual)state.manual->shutdown();
         state.stopping=true;

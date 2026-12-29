@@ -25,6 +25,8 @@ void choosing() {
     require(dash.key(true,false)&&dash.mode==Mode::minimal,"a press steps to minimal");
     require(!dash.key(true,false),"held, it does not step again");
     (void)dash.key(false,false);(void)dash.key(true,false);
+    require(dash.mode==Mode::telemetry,"then telemetry page");
+    (void)dash.key(false,false);(void)dash.key(true,false);
     require(dash.mode==Mode::off,"then off");
     (void)dash.key(false,false);(void)dash.key(true,false);
     require(dash.mode==Mode::full,"and round to full");
@@ -114,7 +116,7 @@ Sample loaded() {
 }
 void painting() {
     const auto atlas=plain_atlas();
-    for(const float width:{1728.f,1920.f,2560.f,3840.f})for(const Mode mode:{Mode::full,Mode::minimal,Mode::off})for(int busy=0;busy<2;++busy){
+    for(const float width:{1728.f,1920.f,2560.f,3840.f})for(const Mode mode:{Mode::full,Mode::minimal,Mode::telemetry,Mode::off})for(int busy=0;busy<2;++busy){
         Dash dash;dash.mode=mode;
         Sample s=busy?loaded():driving();
         if(busy){s.handbrake=true;s.stalled=true;s.engine_health=0.1f;s.fuel=2.f;s.tyres[1].burst=true;}

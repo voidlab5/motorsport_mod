@@ -24,7 +24,7 @@ constexpr uintptr_t state_velocity=0x200,state_forward=0x230;
 constexpr uintptr_t wheel_x=0x1200,wheel_y=0x1204,wheel_ahead=0x11b4,wheel_angle=0x12bc,wheel_tyre=0xae0,
     wheel_across=0xb60,wheel_slip=0xb64,wheel_drive=0x1188,drive_share=0x8,drive_speed=0x14;
 // The engine in the step's state, its speed (rad/s) and torque (N.m).
-constexpr uintptr_t state_engine=0x2a0,engine_speed=0x34,engine_torque=0x3c,engine_runs=0xec,
+constexpr uintptr_t state_engine=0x2a0,engine_speed=0x34,engine_torque=0x3c,engine_limit=0x70,engine_idle=0x74,engine_runs=0xec,
     engine_cut=0x94,engine_sputtering=0x95;
 constexpr uint64_t lease_ms=1000,fresh_ms=100,sample_ms=100,max_rows=36000;
 constexpr int max_wheels=16;
@@ -36,6 +36,14 @@ std::atomic<uint32_t> wanted_setup{};
 std::atomic<uint64_t> wanted_until{};
 std::atomic<float> share{1.f},force{0.f};
 std::atomic<uintptr_t> braked{};
+// Stage 9: per-wheel combined brake additions (ASM + opt-in brake-TCS + opt-in
+// engine compression braking), single owner queried via stability_force(wheel).
+std::array<std::atomic<uintptr_t>,max_wheels> wheel_braked{};
+std::array<std::atomic<float>,max_wheels> wheel_brake_add{};
+std::atomic<int> wanted_brake_tcs{},wanted_engine_brake{};
+std::atomic<float> live_throttle{};
+std::atomic<bool> live_clutch_open{};
+std::atomic<uint64_t> brake_tcs_hits{},engine_brake_hits{};
 std::atomic<uint64_t> stepped_at{};
 std::atomic<uint64_t> calls{},cuts{},brakings{};
 std::atomic<float> last_spin{},last_yaw{},last_asked{},last_speed{},last_steer{},last_power{};
@@ -78,7 +86,7 @@ struct Read {
     float x{},y{},angle{},across{},slip{},share{},speed{};
     bool front{};
 };
-struct Motor {float rad_s{},torque{};int running{-1},cut{},sputtering{};};
+struct Motor {float rad_s{},torque{},idle_rad{},limit_rad{};int running{-1},cut{},sputtering{};};
 // The player's car at one step. False when it is another car or cannot be read.
 bool read_car(uintptr_t ctx,uintptr_t first,std::array<Read,max_wheels>& wheels,int& count,
               std::array<float,3>& velocity,std::array<float,3>& forward,Motor& motor) noexcept {
@@ -102,7 +110,9 @@ bool read_car(uintptr_t ctx,uintptr_t first,std::array<Read,max_wheels>& wheels,
             w.speed=drive?probe_at<float>(drive+drive_speed):0.f;
         }
         const auto engine=probe_at<uintptr_t>(state+state_engine);
-        if(engine)motor={probe_at<float>(engine+engine_speed),probe_at<float>(engine+engine_torque),probe_at<uint8_t>(engine+engine_runs),
+        if(engine)motor={probe_at<float>(engine+engine_speed),probe_at<float>(engine+engine_torque),
+                         probe_at<float>(engine+engine_idle),probe_at<float>(engine+engine_limit),
+                         probe_at<uint8_t>(engine+engine_runs),
                          probe_at<uint8_t>(engine+engine_cut),probe_at<uint8_t>(engine+engine_sputtering)};
         return true;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
@@ -185,6 +195,35 @@ void observe(uintptr_t ctx,uintptr_t entry_stack,uint32_t path) {
     force.store(wheel?brake.force:0.f,std::memory_order_relaxed);
     braked.store(wheel,std::memory_order_release);
     if(wheel)brakings.fetch_add(1,std::memory_order_relaxed);
+    // Stage 9: per-wheel brake additions (ASM + brake-TCS + compression braking).
+    const int btcs=wanted_brake_tcs.load(std::memory_order_relaxed);
+    const int ebrk=wanted_engine_brake.load(std::memory_order_relaxed);
+    const float eng_b=motor.running==1?compression_brake_force(
+        motor.rad_s,motor.idle_rad,motor.limit_rad,ground,
+        live_throttle.load(std::memory_order_relaxed),
+        live_clutch_open.load(std::memory_order_relaxed),ebrk):0.f;
+    bool btcs_acted=false,ebrk_acted=false;
+    for(int i=0;i<max_wheels;++i){
+        if(i<count){
+            const Read& w=wheels[size_t(i)];
+            float add=(w.wheel==wheel)?brake.force:0.f;
+            if(w.share>0.f){
+                if(btcs>0&&std::isfinite(w.slip)&&w.speed!=0.f){
+                    const float ws=w.slip*(w.speed>0.f?1.f:-1.f);
+                    const float bt=brake_tcs_force(btcs,ws,ground);
+                    if(bt>0.f){add+=bt;btcs_acted=true;}
+                }
+                if(eng_b>0.f){add+=eng_b;ebrk_acted=true;}
+            }
+            wheel_brake_add[size_t(i)].store(std::min(add,0.5f),std::memory_order_relaxed);
+            wheel_braked[size_t(i)].store(add>0.f?w.wheel:0,std::memory_order_release);
+        }else{
+            wheel_brake_add[size_t(i)].store(0.f,std::memory_order_relaxed);
+            wheel_braked[size_t(i)].store(0,std::memory_order_release);
+        }
+    }
+    if(btcs_acted)brake_tcs_hits.fetch_add(1,std::memory_order_relaxed);
+    if(ebrk_acted)engine_brake_hits.fetch_add(1,std::memory_order_relaxed);
     stepped_at.store(now,std::memory_order_release);
     last_spin.store(spin,std::memory_order_relaxed);last_yaw.store(m.yaw_rate,std::memory_order_relaxed);
     last_speed.store(m.speed,std::memory_order_relaxed);last_steer.store(m.steer,std::memory_order_relaxed);
@@ -203,9 +242,12 @@ bool signatures(uintptr_t image) noexcept {
     constexpr unsigned char before_full[]={0x28,0xc5,0x7a,0x11,0x4c,0x24,0x20,0xc5,0xfa,0x11,0x44,0x24,0x40,0xe8};
     constexpr unsigned char before_second[]={0x30,0xc5,0xfa,0x11,0x6c,0x24,0x28,0xc5,0xfa,0x11,0x7c,0x24,0x20,0xe8};
     constexpr unsigned char loop[]={0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xec,0x58,0x01,0x00,0x00};
-    // Where the loop reads the velocity and forward vector of the step.
+    // Accept either untouched prologue or another mod's 12-byte E9 entry hook (e.g. Villain-FPV).
+    uint8_t first{};
+    const bool loop_ok=bytes_match(image+loop_rva,loop,sizeof(loop))||
+        (bytes_match(image+loop_rva,&(first=0xe9),1)&&bytes_match(image+loop_rva+12,loop+12,sizeof(loop)-12));
     return bytes_match(image+site_rva[0]-13,before_full,sizeof(before_full))&&
-        bytes_match(image+site_rva[1]-13,before_second,sizeof(before_second))&&bytes_match(image+loop_rva,loop,sizeof(loop));
+        bytes_match(image+site_rva[1]-13,before_second,sizeof(before_second))&&loop_ok;
 }
 bool prepare(Site& site,uintptr_t at,uint32_t path,uintptr_t loop) noexcept {
     if(!call_patchable(at))return false;
@@ -227,6 +269,8 @@ void uninstall() noexcept {
     for(auto& t:worn_tyre)t.store(0,std::memory_order_release);
     for(auto& a:heading_at)a.store(0,std::memory_order_release);
     braked.store(0,std::memory_order_release);force.store(0.f);share.store(1.f);
+    for(auto& wb:wheel_braked)wb.store(0,std::memory_order_release);
+    for(auto& wf:wheel_brake_add)wf.store(0.f,std::memory_order_relaxed);
     bool any=false,conflict=false;
     for(auto& site:sites){
         if(!site.installed)continue;
@@ -296,9 +340,22 @@ float traction_share() noexcept {
 }
 float stability_force(uintptr_t wheel) noexcept {
     const auto now=GetTickCount64();
-    if(!wheel||wheel!=braked.load(std::memory_order_acquire)||now-stepped_at.load(std::memory_order_acquire)>fresh_ms||
+    if(!wheel||now-stepped_at.load(std::memory_order_acquire)>fresh_ms||
        now>wanted_until.load(std::memory_order_relaxed))return 0.f;
-    return force.load(std::memory_order_relaxed);
+    for(size_t i=0;i<wheel_braked.size();++i){
+        if(wheel_braked[i].load(std::memory_order_acquire)==wheel)
+            return wheel_brake_add[i].load(std::memory_order_relaxed);
+    }
+    return 0.f;
+}
+
+void DrivingAids::set_drivetrain_extras(int brake_tcs,int engine_brake,float throttle,bool clutch_open) noexcept {
+    extra_brake_tcs_=std::clamp(brake_tcs,0,aid_max);
+    extra_engine_brake_=std::clamp(engine_brake,0,100);
+    wanted_brake_tcs.store(extra_brake_tcs_,std::memory_order_relaxed);
+    wanted_engine_brake.store(extra_engine_brake_,std::memory_order_relaxed);
+    live_throttle.store(std::isfinite(throttle)?std::clamp(throttle,0.f,1.f):0.f,std::memory_order_relaxed);
+    live_clutch_open.store(clutch_open,std::memory_order_relaxed);
 }
 
 void DrivingAids::activity(uint64_t& cut,uint64_t& braked_now) noexcept {
@@ -382,7 +439,7 @@ void DrivingAids::tick(const std::optional<VehicleReading>& driver,TopSpeedBacke
             fuel(tank?*tank:0,view.setup.fuel>0,test_fuel(test));
             view.fuel_litres=view_fuel_;view.tank_litres=view_tank_;
         }
-        if(view.available&&any_aid(view.setup)&&install(wheels->image)){
+        if(view.available&&(any_aid(view.setup)||extra_brake_tcs_>0||extra_engine_brake_>0)&&install(wheels->image)){
             wanted_setup.store(pack_aids(view.setup),std::memory_order_release);
             wanted_wheel.store(wheels->first_wheel,std::memory_order_release);
             wanted_until.store(GetTickCount64()+lease_ms,std::memory_order_release);
@@ -405,7 +462,7 @@ void DrivingAids::report(bool force_now) noexcept {
         AcquireSRWLockExclusive(&lock);
         for(;tail<head;++tail)taken.push_back(ring[tail%ring_size]);
         ReleaseSRWLockExclusive(&lock);
-        if(!taken.empty()&&rows_<max_rows){
+        if(io::present(L"enable-trace-logs")&&!taken.empty()&&rows_<max_rows){
             std::ostringstream rows;rows.imbue(std::locale::classic());
             if(!header_)rows<<"tick_ms,speed_mps,yaw_rad_s,steer_rad,spin,torque_share,brake_force,brake_front,brake_right,engine_rad_s,engine_torque,engine_running,engine_cut,sputtering,component_flags\n";
             for(const auto& s:taken)rows<<s.tick<<','<<s.speed<<','<<s.yaw<<','<<s.steer<<','<<s.spin<<','<<s.share<<','<<s.force<<','<<s.front<<','<<s.right
@@ -418,6 +475,8 @@ void DrivingAids::report(bool force_now) noexcept {
            <<"\nmodel="<<std::hex<<view_.model<<std::dec<<"\nparked="<<view_.parked
            <<"\ntcs="<<view_.setup.tcs<<"\noversteer="<<view_.setup.oversteer<<"\nundersteer="<<view_.setup.understeer
            <<"\ncalls="<<calls.load()<<"\ncuts="<<cuts.load()<<"\nbrakings="<<brakings.load()
+           <<"\nbrake_tcs="<<extra_brake_tcs_<<"\nbrake_tcs_hits="<<brake_tcs_hits.load()
+           <<"\nengine_brake="<<extra_engine_brake_<<"\nengine_brake_hits="<<engine_brake_hits.load()
            <<"\nspeed="<<last_speed.load()<<"\nyaw="<<last_yaw.load()<<"\nasked="<<last_asked.load()<<"\nsteer="<<last_steer.load()
            <<"\nspin="<<last_spin.load()<<"\ntorque_share="<<share.load()<<"\nbrake_force="<<force.load()
            <<"\nwear="<<view_.setup.wear<<"\nfuel="<<view_.setup.fuel<<"\nfront_worn="<<front_worn.load()<<"\nrear_worn="<<rear_worn.load()

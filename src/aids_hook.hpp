@@ -39,8 +39,12 @@ public:
     void idle() noexcept;
     // A car with options set, or one whose tank may have to be filled back.
     [[nodiscard]] bool wants_tick() const noexcept {
-        return !book_.empty()||std::any_of(held_.begin(),held_.end(),[](const Held& h){return h.component!=0;});
+        return !book_.empty()||extra_brake_tcs_>0||extra_engine_brake_>0||
+            std::any_of(held_.begin(),held_.end(),[](const Held& h){return h.component!=0;});
     }
+    // Stage 9: opt-in brake-based TCS (0..10) and compression/engine braking (0..100%),
+    // fed into the single per-wheel brake owner alongside ASM.
+    void set_drivetrain_extras(int brake_tcs,int engine_brake,float throttle,bool clutch_open) noexcept;
     [[nodiscard]] const AidView& view() const noexcept {return view_;}
     // How often traction control has cut and stability has braked, for the lamps.
     static void activity(uint64_t& cut,uint64_t& braked) noexcept;
@@ -49,7 +53,9 @@ public:
     // The player's car has traction control set: the engine's calls are needed.
     // An empty tank needs none: the title makes the engine misfire and die.
     [[nodiscard]] bool traction() const noexcept {return view_.setup.tcs>0&&installed_;}
-    [[nodiscard]] bool stability() const noexcept {return (view_.setup.oversteer>0||view_.setup.understeer>0)&&installed_;}
+    [[nodiscard]] bool stability() const noexcept {
+        return (view_.setup.oversteer>0||view_.setup.understeer>0||extra_brake_tcs_>0||extra_engine_brake_>0)&&installed_;
+    }
     [[nodiscard]] bool wearing() const noexcept {return view_.setup.wear>0&&installed_;}
     // How much lighter the car is for the fuel it has burnt.
     [[nodiscard]] int burnt_kg() const noexcept {return int(used_litres_*fuel_kg_per_litre+0.5f);}
@@ -64,6 +70,7 @@ private:
     void fuel(uintptr_t component,bool on,float level) noexcept;
     float test_fuel(bool marked) noexcept;
     float taken_{},view_fuel_{},view_tank_{},used_litres_{};
+    int extra_brake_tcs_{},extra_engine_brake_{};
 };
 // For the physics threads: the torque share the player's engine is given, the
 // braking to add at a wheel and the share of grip a worn tyre has left; 1, 0

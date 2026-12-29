@@ -186,7 +186,7 @@ void Aero::report(bool force) noexcept {
         for(;tail<head;++tail)taken.push_back(ring[tail%ring_size]);
         last=latest;
         ReleaseSRWLockExclusive(&lock);
-        if(!taken.empty()&&rows_<max_rows){
+        if(io::present(L"enable-trace-logs")&&!taken.empty()&&rows_<max_rows){
             std::ostringstream rows;rows.imbue(std::locale::classic());
             if(!header_)rows<<"tick_ms,speed_mps,mass_kg,title_down_n,title_pitch_nm,front_n,rear_n,drag_n,pitch_nm,front_load_n,rear_load_n,changing\n";
             for(const auto& s:taken)rows<<s.tick<<','<<s.speed<<','<<s.mass<<','<<s.title_down<<','<<s.title_pitch<<','<<s.front<<','<<s.rear

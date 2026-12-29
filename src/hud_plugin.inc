@@ -20,12 +20,22 @@ void load_hud() {
     for(std::string line;std::getline(settings,line);){
         if(line=="mode=full")state.hud.mode=motorsport::hud::Mode::full;
         else if(line=="mode=minimal")state.hud.mode=motorsport::hud::Mode::minimal;
+        else if(line=="mode=telemetry")state.hud.mode=motorsport::hud::Mode::telemetry;
         else if(line=="mode=off")state.hud.mode=motorsport::hud::Mode::off;
         else if(line=="units=kmh")state.hud.metric=true;
     }
     std::ifstream in(state.dir/"odometer-v1.txt");
     std::ostringstream text;text<<in.rdbuf();
     state.hud.travelled=motorsport::hud::read_travelled(text.str());
+    state.perf_clear_traffic=false;
+    std::ifstream perf(state.dir/"perf.txt");
+    for(std::string line;std::getline(perf,line);){
+        if(line=="clear_traffic=1"||line=="clear_traffic=true")state.perf_clear_traffic=true;
+        else if(line.substr(0,19)=="telemetry_udp_port="){
+            int port{};
+            if(motorsport::wheel::parse_int(line.substr(19),0,65535,port))state.telemetry_udp_port=uint16_t(port);
+        }
+    }
 }
 void save_hud_settings() {
     (void)motorsport::diagnostic_io::replace(state.dir/"hud-v1.txt",std::string("mode=")+motorsport::hud::mode_name(state.hud.mode)+
@@ -61,7 +71,7 @@ void find_hud_car(const motorsport::VehicleReading& driver,motorsport::TopSpeedB
     const uint64_t key=state.keyed_vehicle==driver.vehicle&&state.keyed_model==driver.model?state.car_key:0;
     const bool same=car.vehicle==driver.vehicle;
     if(same&&now-car.found<1s){car.key=key;return;}
-    HudCar fresh{};fresh.vehicle=driver.vehicle;fresh.found=now;
+    HudCar fresh{};fresh.vehicle=driver.vehicle;fresh.model=driver.model;fresh.found=now;
     fresh.key=key;
     fresh.target=backend.observe_manual_target(driver.vehicle);
     if(const auto tank=backend.observe_fuel(driver.vehicle))fresh.tank=*tank;
@@ -125,7 +135,12 @@ motorsport::hud::Sample read_hud(const motorsport::VehicleReading& driver,float 
     s.brake=pressed(motorsport::shopui::action_hash("INPUT_VEH_BRAKE"));
     // A wheel's pedals are written past the game's controls, which stay at rest.
     if(state.wheel_controls.driving){
-        s.throttle=std::max(state.wheel_controls.throttle,0.f);s.brake=state.wheel_controls.brake;
+        s.throttle=std::abs(state.wheel_controls.throttle);s.brake=state.wheel_controls.brake;
+        s.clutch=state.wheel_controls.clutch;
+        if(state.wheel){
+            const auto ws=state.wheel->state();
+            s.steer_deg=ws.reading.steer*float(ws.profile.range)*0.5f;
+        }
     }
     const auto of_car=[&driver](uint64_t native,vise::NativeCall& c){return c.push_handle(driver.vehicle)&&asked(native,c);};
     vise::NativeCall brake,running,health;
@@ -140,6 +155,36 @@ motorsport::hud::Sample read_hud(const motorsport::VehicleReading& driver,float 
         auto& tyre=s.tyres[size_t(i)];
         tyre.grade=i<2?record.tyres.front:record.tyres.rear;
         tyre.burst=car.burst[size_t(i)];
+    }
+    // Stage 5: per-corner native tyre thermal (+0xBD8) and road surface material (read-only).
+    {
+        std::array<motorsport::wheel::TyreWheelInput,4> corners{};
+        int valid_corners=0;
+        const uint64_t tick_ms=GetTickCount64();
+        if(state.wheel_physics.read_corners(tick_ms,500,corners,valid_corners)){
+            auto road=motorsport::wheel::Surface::unknown;
+            for(int i=0;i<4;++i){
+                if(!corners[size_t(i)].valid)continue;
+                s.tyres[size_t(i)].temp=corners[size_t(i)].temp;
+                s.tyres[size_t(i)].surface=static_cast<uint8_t>(corners[size_t(i)].surface);
+                s.tyres[size_t(i)].load=corners[size_t(i)].load;
+                s.tyres[size_t(i)].slip_lat=corners[size_t(i)].slip_lat;
+                s.tyres[size_t(i)].slip_long=corners[size_t(i)].slip_long;
+                if(corners[size_t(i)].contact)road=motorsport::wheel::combine_surface(road,corners[size_t(i)].surface);
+            }
+            s.road_surface=static_cast<uint8_t>(road);
+        }else if(const auto* live=state.contacts.current(driver.vehicle,driver.model,tick_ms)){
+            auto road=motorsport::wheel::Surface::unknown;
+            for(int i=0;i<std::min(live->count,4);++i){
+                const auto& w=live->wheels[size_t(i)];
+                if(!w.material.empty()){
+                    const auto surf=motorsport::wheel::classify_surface(w.material);
+                    s.tyres[size_t(i)].surface=static_cast<uint8_t>(surf);
+                    road=motorsport::wheel::combine_surface(road,surf);
+                }
+            }
+            s.road_surface=static_cast<uint8_t>(road);
+        }
     }
     s.tcs=record.aids.tcs;s.oversteer=record.aids.oversteer;s.understeer=record.aids.understeer;
     if(state.aids&&state.aids->view().model==car.key){
@@ -186,30 +231,46 @@ void report_hud(Clock::time_point now,const motorsport::hud::View& view,size_t s
         "\ngear="+(view.gear?std::string(1,view.gear):std::string("none"))+"\nfuel="+std::to_string(view.car.fuel)+"/"+std::to_string(view.car.tank)+
         "\nnitrous="+std::to_string(view.car.nitrous)+"/"+std::to_string(view.car.nitrous_size)+"\nfirst_person="+std::to_string(view.car.first_person)+
         "\nmanual="+std::to_string(view.car.manual)+"\nengine_health="+std::to_string(view.car.engine_health)+"\nengine_running="+std::to_string(view.car.engine_running)+
-        "\nthrottle="+std::to_string(view.car.throttle)+"\nbrake="+std::to_string(view.car.brake)+"\nodometer_km="+std::to_string(view.odometer_km)+"\nwhy="+state.stage.why()+"\n";
+        "\nthrottle="+std::to_string(view.car.throttle)+"\nbrake="+std::to_string(view.car.brake)+"\nodometer_km="+std::to_string(view.odometer_km)+
+        "\nroad_surface="+motorsport::wheel::surface_name(static_cast<motorsport::wheel::Surface>(view.car.road_surface))+
+        "\ntyre_temps="+std::to_string(view.car.tyres[0].temp)+","+std::to_string(view.car.tyres[1].temp)+","+
+        std::to_string(view.car.tyres[2].temp)+","+std::to_string(view.car.tyres[3].temp)+"\nwhy="+state.stage.why()+"\n";
+    if(const auto* live=state.contacts.current(state.hud_car.vehicle,state.hud_car.model,GetTickCount64())){
+        double total=0;int valid=0;
+        for(int i=0;i<live->count;++i){
+            const auto load=live->wheels[size_t(i)].load;
+            if(load&&*load>=0.f){total+=*load;++valid;}
+        }
+        if(valid==live->count)text+="total_wheel_load_n="+std::to_string(total)+"\n";
+    }
     (void)motorsport::diagnostic_io::replace(state.dir/"hud-status.txt",std::move(text));
 }
 // Every tick, after the camera's.
 void hud_frame(Clock::time_point now) {
     namespace io=motorsport::diagnostic_io;
     state.hud_on=io::present(L"enable-diagnostics")&&io::present(L"enable-experimental-hud")&&!io::present(L"top-speed-cancel")&&!io::failed();
-    if(!state.hud_on){hide_hud();release_stage();return;}
+    if(!state.hud_on){state.perf_traffic.release(state.host);hide_hud();release_stage();return;}
     if(!state.hud_loaded)load_hud();
     const float seconds=state.hud_ticked==Clock::time_point{}?0.f:std::chrono::duration<float>(now-state.hud_ticked).count();
     state.hud_ticked=now;
     // The shop and the mod's pages have the screen to themselves.
     const bool busy=(state.shop&&state.shop->open())||state.garage_menu.open()||state.game_shop;
     if(motorsport::game_in_front()&&!busy){
-        if(state.hud.key((GetAsyncKeyState(state.hud_key)&0x8000)!=0||state.pad.dashboard||state.pad.units,
-                         (GetAsyncKeyState(VK_SHIFT)&0x8000)!=0||state.pad.units))save_hud_settings();
+        const bool dash=state.pad.dashboard||state.wheel_ui.dashboard;
+        const bool units=state.pad.units||state.wheel_ui.units;
+        if(state.hud.key((GetAsyncKeyState(state.hud_key)&0x8000)!=0||dash||units,
+                         (GetAsyncKeyState(VK_SHIFT)&0x8000)!=0||units))save_hud_settings();
     }else state.hud.deaf();
     save_odometers(now);
-    if(busy||!state.map_validated||!state.manual){hide_hud();return;}
+    if(busy||!state.map_validated||!state.manual){state.perf_traffic.release(state.host);hide_hud();return;}
     const auto begin=Clock::now();
     motorsport::VehicleResolver resolver(state.host);
     const auto driver=resolver.read_driver_vehicle(false);
     auto* backend=driver?state.manual->ready_backend():nullptr;
-    if(!backend){hide_hud();state.hud_car={};return;}
+    if(!backend){state.perf_traffic.release(state.host);hide_hud();state.hud_car={};return;}
+    if(state.perf_clear_traffic&&!state.wheel_paused&&motorsport::game_in_front()&&motorsport::TrafficOff::available(state.host))
+        (void)state.perf_traffic.hold(state.host);
+    else state.perf_traffic.release(state.host);
     find_hud_car(*driver,*backend,now);
     if(!state.stage.ready()){
         if(const auto at=backend->observe_parts(driver->vehicle))(void)state.stage.prepare(state.host,at->image,GetTickCount64());
@@ -217,7 +278,109 @@ void hud_frame(Clock::time_point now) {
     }
     if(now-state.hud_checked>=250ms){state.hud_checked=now;state.hud_away=hud_out_of_place();}
     // The figures are kept up while nothing is drawn, so nothing jumps after.
-    const auto view=state.hud.step(read_hud(*driver,seconds),seconds);
+    const auto sample=read_hud(*driver,seconds);
+    auto view=state.hud.step(sample,seconds);
+    // Stage 6: repeatable acceleration (0-60/100, 1/4 mi, rolling) and braking traps.
+    const auto perf_done=state.perf_timer.step(sample.model,sample.speed,sample.throttle,sample.brake,state.hud.metric,seconds);
+    const auto ps=state.perf_timer.snapshot();
+    view.quarter_s=ps.quarter_s;view.quarter_trap=ps.quarter_trap_mps;
+    view.brake_dist_m=ps.brake_dist_m;view.brake_s=ps.brake_s;view.rolling_s=ps.rolling_s;
+    if(perf_done){
+        const std::string row=(state.perf_rows++==0?motorsport::perf::Timer::csv_header():std::string{})+
+            motorsport::perf::Timer::csv_row(GetTickCount64(),*perf_done);
+        (void)motorsport::diagnostic_io::append(state.dir/("perf-runs-"+state.token+".csv"),row);
+        std::ostringstream pst;pst.imbue(std::locale::classic());
+        pst<<"token="<<state.token<<"\nruns="<<state.perf_rows<<"\nmodel="<<std::hex<<perf_done->model<<std::dec
+           <<"\nlast_event="<<motorsport::perf::event_name(perf_done->kind)<<"\nlast_time_s="<<perf_done->time_s
+           <<"\nlast_dist_m="<<perf_done->distance_m<<"\nlast_trap_mps="<<perf_done->trap_mps
+           <<"\nbest_sprint_s="<<ps.best.sprint_s<<"\nbest_high_s="<<ps.best.high_sprint_s
+           <<"\nbest_quarter_s="<<ps.best.quarter_s<<"\nbest_quarter_trap_mps="<<ps.best.quarter_trap_mps
+           <<"\nbest_rolling_s="<<ps.best.rolling_s<<"\nbest_brake_dist_m="<<ps.best.brake_dist_m<<'\n';
+        (void)motorsport::diagnostic_io::replace(state.dir/"perf-status.txt",pst.str());
+    }
+    // Stage 12: optional SimHub / Codemasters UDP telemetry (off unless port configured).
+    {
+        uint16_t udp_port=state.telemetry_udp_port;
+        if(!udp_port&&state.wheel)udp_port=state.wheel->state().profile.telemetry_udp_port;
+        if(udp_port&&!state.wheel_paused){
+            motorsport::telemetry_udp::Snapshot snap{};
+            snap.time_sec=view.time;
+            snap.speed_mps=sample.speed;
+            snap.throttle=sample.throttle;
+            snap.brake=sample.brake;
+            snap.steer=state.wheel_controls.driving?-state.wheel_controls.steer:0.f;
+            snap.clutch=state.wheel_controls.driving?state.wheel_controls.clutch:0.f;
+            if(sample.gears){
+                if(sample.manual&&sample.neutral)snap.gear=0;
+                else if(sample.engaged==sample.reverse)snap.gear=-1;
+                else if(sample.engaged>=sample.first)snap.gear=sample.engaged-sample.first+1;
+            }
+            snap.lat_g=view.across;
+            snap.long_g=view.along;
+            snap.rpm=view.rpm;
+            snap.max_rpm=view.redline;
+            snap.max_gears=sample.forward_gears>0?sample.forward_gears:6;
+            snap.tcs_active=view.traction_lit;
+            snap.abs_active=view.stability_lit;
+            snap.fuel_litres=sample.fuel;
+            snap.tank_litres=sample.tank;
+            std::array<motorsport::wheel::TyreWheelInput,4> corners{};
+            int vc=0;
+            if(state.wheel_physics.read_corners(GetTickCount64(),500,corners,vc)){
+                for(int i=0;i<4;++i){
+                    if(!corners[size_t(i)].valid)continue;
+                    snap.susp_pos[size_t(i)]=corners[size_t(i)].comp;
+                    snap.susp_vel[size_t(i)]=corners[size_t(i)].comp_vel;
+                    snap.wheel_speed[size_t(i)]=corners[size_t(i)].wheel_speed;
+                    snap.tyre_temp[size_t(i)]=std::max(corners[size_t(i)].temp,0.f);
+                }
+            }
+            state.telemetry_udp.send(udp_port,snap);
+        }else if(!udp_port){
+            state.telemetry_udp.close();
+        }
+    }
+    // Stage 11: opt-in exhaust overrun/shift/2-step pops & mechanical over-rev wear (EV-excluded).
+    if(state.wheel&&!state.wheel_paused){
+        const auto prof=state.wheel->state().profile;
+        const bool is_ice=sample.tank>0.f&&sample.gears&&sample.forward_gears>1&&sample.redline&&*sample.redline>500.f;
+        if(prof.exhaust_pops>0&&is_ice&&state.hud_car.target){
+            motorsport::drivetrain::ExhaustInput ein{};
+            ein.now_ms=GetTickCount64();
+            ein.is_ice=is_ice;
+            ein.engine_running=sample.engine_running;
+            ein.rpm=sample.rpm.value_or(0.f);
+            ein.redline=sample.redline.value_or(0.f);
+            ein.throttle=sample.throttle;
+            ein.speed_mps=sample.speed;
+            ein.gear=sample.engaged>=sample.first?sample.engaged-sample.first+1:0;
+            ein.two_step_active=prof.two_step_rpm>0&&sample.manual&&sample.speed<=0.8f&&sample.throttle>0.25f&&sample.clutch>=0.85f;
+            ein.mode=prof.exhaust_pops;
+            if(const auto ev=state.exhaust_pops.step(ein)){
+                (void)motorsport::drivetrain::trigger_native_exhaust_event(
+                    state.hud_car.target->image,uint32_t(driver->vehicle.lo),ev->hash,ev->intensity);
+            }
+        }
+        if(prof.overrev_wear>0&&is_ice&&sample.engine_running&&sample.rpm&&sample.redline){
+            const float loss=motorsport::drivetrain::overrev_health_loss(
+                *sample.rpm,*sample.redline,is_ice,sample.engine_running,seconds,prof.overrev_wear);
+            if(loss>0.f){
+                vise::NativeCall g;
+                if(g.push_handle(driver->vehicle)&&asked(vise::natives::VEHICLE::GET_VEHICLE_ENGINE_HEALTH,g)){
+                    const float cur=g.return_f32();
+                    // Engine health in GTA is 0..1000 (or 0..1 normalized); scale safely and never drop below smoking floor.
+                    const float scale=cur>2.f?1.f:0.001f;
+                    const float floor_v=cur>2.f?180.f:0.18f;
+                    const float next=std::max(floor_v,cur-loss*scale);
+                    if(next<cur){
+                        vise::NativeCall s_call;
+                        if(s_call.push_handle(driver->vehicle)&&s_call.push_f32(next))
+                            (void)state.host.invoke_native(vise::natives::VEHICLE::SET_VEHICLE_ENGINE_HEALTH,s_call);
+                    }
+                }
+            }
+        }
+    }
     if(state.hud_away){hide_hud();return;}
     if(now-state.hud_measured>=1s){
         state.hud_measured=now;

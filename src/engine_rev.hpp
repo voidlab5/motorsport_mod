@@ -16,6 +16,17 @@ inline constexpr int32_t drive_none=3;
 inline constexpr float rpm_to_rad=0.104719755f;
 // The reference game lets the engine reach 10 RPM over the limit.
 inline float rev_cap(float limit) noexcept {return limit+10.f*rpm_to_rad;}
+// Opt-in two-step launch limiter (Stage 9): holds a configurable launch RPM
+// while manual is active, clutch is open, car is stationary, and throttle is
+// applied. Returns the effective angular-speed cap (rad/s).
+inline float effective_rev_cap(float idle,float limit,float launch_rpm,bool launch_armed) noexcept {
+    const float redline_cap=rev_cap(limit);
+    if(!launch_armed||!std::isfinite(launch_rpm)||launch_rpm<=0.f)return redline_cap;
+    const float lo=idle*1.35f;
+    const float hi=limit*0.92f;
+    if(!(hi>lo))return redline_cap;
+    return std::min(redline_cap,std::clamp(launch_rpm*rpm_to_rad,lo,hi));
+}
 inline bool plausible_engine(float speed,float idle,float limit) noexcept {
     return std::isfinite(speed)&&std::isfinite(idle)&&std::isfinite(limit)&&
         idle>0.f&&limit>idle&&limit<5000.f&&speed>=0.f&&speed<10000.f;

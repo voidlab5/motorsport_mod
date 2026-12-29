@@ -16,12 +16,14 @@ constexpr uintptr_t resolver_rva=0x00d35050, pool_multiplier_rva=0x0abbdfe4,
     pool_table_rva=0x0abbdff0, pool_descriptor_rva=0x0abbe000;
 constexpr uintptr_t entity_id_offset=0x9c, modifier_offset=0x460;
 constexpr uint32_t verified_multiplier=51, verified_stride=1504;
-// `hooked`: how many leading bytes a launcher is known to replace with a jump of
-// its own. LarpMoreBetter's native larp.exe takes over PLAYER_PED_ID that way.
+// `hooked`: how many leading bytes another loader/mod is known to replace with
+// a jump of its own (e.g. LarpMoreBetter at 0x04504480, Villain-FPV at 0x05199c60).
 struct Signature { uintptr_t rva; std::array<uint8_t,16> bytes; size_t hooked=0; };
 bool same(const Signature& s,const std::array<uint8_t,16>& found) noexcept {
-    return found==s.bytes||(s.hooked&&found[0]==0xE9&&
-        std::equal(found.begin()+s.hooked,found.end(),s.bytes.begin()+s.hooked));
+    if(found==s.bytes)return true;
+    if(!s.hooked||s.hooked>=s.bytes.size())return false;
+    const bool jump=found[0]==0xE9||(s.hooked>=6&&found[0]==0xFF&&found[1]==0x25);
+    return jump&&std::equal(found.begin()+s.hooked,found.end(),s.bytes.begin()+s.hooked);
 }
 constexpr std::array signatures{
     Signature{resolver_rva,{0x56,0x48,0x83,0xec,0x20,0xe8,0x76,0x22,0x70,0xff,0x48,0x85,0xc0,0x74,0x1e,0x48}},
@@ -56,7 +58,8 @@ constexpr std::array drivetrain_signatures{
 // were confirmed by REA; no physics hook is required to read telemetry.
 constexpr std::array engine_signatures{
     Signature{0x050572a0,{0x89,0xc8,0x25,0x00,0x00,0x3e,0x00,0x3d,0x00,0x00,0x04,0x00,0x75,0x3a,0x81,0xe1}},
-    Signature{0x05199c60,{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xec,0x58}}
+    // Accepts Villain-FPV's 8-byte E9+NOPs entry hook on gearbox update (+0x5199c60).
+    Signature{0x05199c60,{0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xec,0x58},8}
 };
 bool region(uintptr_t address,size_t size,bool executable=false,bool writable=false) noexcept {
     if (!address || !size || address>std::numeric_limits<uintptr_t>::max()-size) return false;

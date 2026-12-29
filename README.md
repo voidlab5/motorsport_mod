@@ -28,7 +28,8 @@ The dashboard.
 **Gearbox and clutch**
 - Manual or automatic, switched with one key
 - Clutch with a bite range, pulling away and stalling
-- Quicker upshift timing than the game's own
+- Quicker upshift timing than the game's own, plus crisp automatic redline upshifts (`auto_upshift_pct`)
+- Opt-in two-step launch limiter, brake-based TCS, compression braking, active AWD split, exhaust overrun pops and over-rev wear (`wheel.txt`)
 
 **Tuning shop** (replaces the game's mod shop menu, and opens anywhere while parked)
 - Engine, intake, exhaust, turbo, supercharger and nitrous parts \*
@@ -42,11 +43,12 @@ The dashboard.
 - Traction control, stability management, anti-lock, tyre wear and fuel use
 
 **Driving**
-- Dashboard with revs, speed, gear, shift lights, tyres, fuel, nitrous and boost, g meter, odometer and 0 to 100 timer
-- Chase, cockpit, bonnet and bumper cameras
+- Dashboard with revs, speed, gear, shift lights, road surface badge, tyre heat, fuel, nitrous and boost, g meter, odometer, performance timer (0–100, 1/4 mile, braking) and a live **Telemetry HUD page**
+- Optional SimHub / Codemasters UDP telemetry stream (`telemetry_udp_port=20777`)
+- Chase, cockpit (with per-car Numpad seat & FOV saving, steering look-ahead and look-behind), bonnet and bumper cameras with rotating player-up minimap
 - [Controller buttons](#driving-with-a-controller) for the gearbox, cameras, dashboard and shop
 - [Procedural engine sound](docs/ENGINE_AUDIO.md): 32 engines made live, no recordings
-- [Wheel, pedals and H-shifter](docs/WHEEL.md), with force feedback and TrueForce
+- [Wheel, pedals and H-shifter](docs/WHEEL.md), with native tyre force feedback, TrueForce and G923/G29/G27 RPM shift lights
 
 \* Uses the tables in `data/`. See [the figure files](#the-figure-files).
 
@@ -68,7 +70,7 @@ Reports from the three untried ones are very welcome.
 ## Install
 
 1. Install VISE and check that the game starts with it.
-2. Download [the release zip](releases/motorsport-mod-v0.38.0.zip). What changed is in the [changelog](CHANGELOG.md).
+2. Download [the release zip](releases/motorsport-mod-v0.39.6.zip). What changed is in the [changelog](CHANGELOG.md).
 3. Extract it into the folder that holds your launcher's game program and VISE. For LARP that is `bin`, where `larp.exe` is.
 
 You should end up with `plugins\larp-motorsport.asi`, `plugins\larp-motorsport\` and `scripts\motorsport\`. Sit in a parked car and press **F4**.
@@ -86,9 +88,10 @@ To remove it, delete those three.
 | **'** | Shift down (manual). From 1st at a stop: reverse |
 | **Left Alt** (hold) | Clutch |
 | **F4** | Open or close the tuning shop, in a parked car |
-| **N** | Dashboard: full, small, off |
+| **N** | Dashboard: full, small, telemetry, off |
 | **Shift+N** | mph / km/h |
 | **C** | Driving camera: chase, cockpit, bonnet, bumper |
+| **Numpad 1–9 / 5 / + / -** | Adjust & save per-car cockpit seat position, tilt, reset and FOV (`45–110°`) |
 | **Down arrow** | Back to the game's cameras |
 | **F12** | Mod engine sound / game engine sound |
 | **G** with **W** held fully | Nitrous (the game's own control) |
@@ -104,7 +107,7 @@ At the wheel. "Right stick" means the stick pushed in until it clicks:
 | **LB** (hold) | Clutch (manual) |
 | **Right stick** (hold) + **D-pad up** | Manual / automatic |
 | **Right stick** (hold) + **D-pad right** | Driving camera: chase, cockpit, bonnet, bumper, then the game's own |
-| **Right stick** (hold) + **D-pad left** | Dashboard: full, small, off |
+| **Right stick** (hold) + **D-pad left** | Dashboard: full, small, telemetry, off |
 | **Right stick** (hold) + **D-pad down** | mph / km/h |
 | **Right stick** (hold) + **View** | Tuning shop, in a parked car |
 
@@ -146,14 +149,16 @@ The menu has no mouse support.
 
 | Control | Does |
 |---|---|
-| Turn the wheel or press a pedal | The wheel takes the car |
+| Turn the wheel or press a pedal | The wheel takes the car (900° 1:1 default) |
 | **W A S D** or **Space** | The keyboard takes it back |
-| Right / left paddle | Shift up / down |
-| **Share** | Manual / automatic |
-| **Circle** | Handbrake |
+| Right / left paddle | Shift up / down (auto-arms manual; tabs in menus) |
+| **R3 + D-pad** | Manual (up), cameras (right), dashboard (left), mph/km/h (down) |
+| **R3 + Share** | Open / close tuning shop (F4) |
+| **Options / D-pad / Cross / Circle** | Regular GTA menus and ESC Pause Menu navigation |
+| **Square** | Handbrake |
 | H-shifter | Gears, with the clutch down. Turns manual on |
 
-Button names are the Logitech G923's. For other wheels see [wheel support](docs/WHEEL.md).
+Button names are the Logitech G923 PlayStation's. For other wheels, FFB, TrueForce, shift lights and `wheel.txt` options see [wheel support](docs/WHEEL.md).
 
 ## Turning things on and off
 
@@ -170,8 +175,9 @@ Each feature has a switch: an **empty file** in `plugins\larp-motorsport\`. Dele
 | `enable-experimental-pad` | The controller's driving buttons |
 | `enable-experimental-engine`, `-drivetrain`, `-weight`, `-native-parts`, `-figures` | Engine, drivetrain and weight parts; matching visual parts; performance points |
 | `enable-experimental-differential`, `-centre`, `-suspension`, `-alignment`, `-brakes`, `-tyres`, `-aero`, `-aids` | The matching setup pages |
-| `enable-experimental-wheel` | Wheel, pedals and shifter. **Off in the release** |
-| `enable-wheel-ffb`, `enable-wheel-trueforce` | Force feedback and TrueForce. **Off in the release** |
+| `enable-experimental-wheel` | Wheel, pedals, shifter and RPM shift lights. **Off in the release** |
+| `enable-wheel-ffb`, `enable-wheel-trueforce` | Native tyre force feedback and TrueForce. **Off in the release** |
+| `enable-trace-logs` | Per-session diagnostic `.csv` traces. **Off in the release** (keeps folder minimal) |
 
 A name starting with `-` means `enable-experimental-` followed by it.
 
@@ -188,15 +194,13 @@ If you build the mod yourself, copy everything in `data/` there. Without the tab
 ## Known gaps and bugs
 
 **Not tried**
-- Controller support with anything but a DualSense. Shifting with B and X is not confirmed either.
+- Controller support with anything but a DualSense.
 - Official LARP, LarpMoreBetter and Vodka Continued.
-- Wheel: only steering has been checked, on a parked car. Pedals, shifter, buttons, force feedback and TrueForce have never been used by hand. The shifter stops at 6th.
-- Driven little or not at all: flywheel, clutch and shaft parts, downforce, centre differential, stability management, tyre wear and fuel use under load, suspension kits, toe and steering angle.
+- Wheels other than the Logitech G923 PlayStation + Driving Force Shifter (other DirectInput wheels are supported via `wheel.txt` / `wheel-probe.exe`). The H-shifter stops at 6th; use paddles from neutral for 7th+.
+- Driven little or not at all: flywheel, clutch and shaft parts, downforce, centre differential, tyre wear and fuel use under load, suspension kits, toe and steering angle.
 - The top speed shown is a calculation, not checked against driving.
-- Inside the game's mod shops, the shop's own stock, locks, discounts and restores were built from the game's data but not checked there.
 
 **Missing**
-- Engine braking at part throttle.
 - Restore Finish, and the unregistered-car warning.
 - The storage row on the car card, decal pictures, and some upholstery colours that have no name.
 - Tuning parts for motorcycles (paint and body parts work).
@@ -207,8 +211,7 @@ If you build the mod yourself, copy everything in `data/` there. Without the tab
 - Paint swatches are drawn as flat colours until you generate them (see [building](docs/BUILDING.md#paint-swatches)).
 - After the mod is reloaded in a running game, the shop's stat bars are empty until you re-enter the shop.
 - The mod's engine sound ignores the game's volume settings, needs stereo output at 44.1 or 48 kHz, and is darker than the game's in some cars.
-- Cockpit camera position and movement in corners are still rough. There is no look-back in the mod's cameras.
-- It writes status and trace files into `plugins\larp-motorsport\` and they grow. The `.csv` files can be deleted any time the game is closed.
+- When running alongside **Villain-FPV**, turn off Villain-FPV's manual transmission so the two gearboxes do not fight over gears.
 - LARP's **F5** (on foot) and **F11** (analog keys) can make driving keys seem dead. That is the launcher, not the mod.
 
 ## Building from source

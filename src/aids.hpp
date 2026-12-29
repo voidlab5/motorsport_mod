@@ -135,4 +135,34 @@ inline StabilityBrake stability_brake(const AidSetup& setup,const Motion& m) noe
     }
     return out;
 }
+
+// Stage 9: Brake-based traction control (electronic diff-lock / per-wheel brake
+// TCS). Applies individual brake force to a spinning driven wheel without cutting
+// engine power; 0 = disabled. Same brake-force units as ASM (capped at 0.35).
+inline float brake_tcs_force(int level,float wheel_slip,float speed_mps) noexcept {
+    if(level<=0||!std::isfinite(wheel_slip)||!std::isfinite(speed_mps)||speed_mps<0.5f)return 0.f;
+    const float allowed=tcs_allowed_slip(level,speed_mps);
+    const float excess=wheel_slip-allowed;
+    if(excess<=0.f)return 0.f;
+    const float gain=0.25f+0.35f*float(std::clamp(level,1,aid_max)-1)/float(aid_max-1);
+    return std::clamp(excess*gain,0.f,asm_max_force);
+}
+
+// Stage 9: Part-throttle / off-throttle compression (engine) braking on driven
+// wheels. Scales smoothly with engine RPM above idle and caps at 0.18 so driven
+// wheels never lock; 0 = disabled.
+inline constexpr float engine_brake_max_force=0.18f;
+inline float compression_brake_force(float rad_s,float idle_rad_s,float redline_rad_s,
+                                     float speed_mps,float throttle,bool clutch_open,
+                                     int strength_pct) noexcept {
+    if(strength_pct<=0||clutch_open||!std::isfinite(rad_s+idle_rad_s+redline_rad_s+speed_mps+throttle))return 0.f;
+    if(speed_mps<2.5f||throttle>0.08f||!(redline_rad_s>idle_rad_s*1.2f))return 0.f;
+    const float low=idle_rad_s*1.15f;
+    if(rad_s<=low)return 0.f;
+    const float rpm_norm=std::clamp((rad_s-low)/(redline_rad_s-low),0.f,1.f);
+    const float off_gas=std::clamp((0.08f-std::max(throttle,0.f))/0.08f,0.f,1.f);
+    const float spd_fade=std::clamp((speed_mps-2.5f)/4.f,0.f,1.f);
+    const float scale=std::clamp(float(strength_pct)*0.01f,0.f,1.f);
+    return engine_brake_max_force*scale*off_gas*spd_fade*(0.25f+0.75f*rpm_norm*rpm_norm);
+}
 }

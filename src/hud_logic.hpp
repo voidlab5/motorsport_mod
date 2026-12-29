@@ -12,10 +12,17 @@
 #include <string>
 
 namespace motorsport::hud {
-enum class Mode { full, minimal, off };
-inline const char* mode_name(Mode m) noexcept {return m==Mode::full?"full":m==Mode::minimal?"minimal":"off";}
+enum class Mode { full, minimal, telemetry, off };
+inline const char* mode_name(Mode m) noexcept {
+    switch(m){
+    case Mode::full:return "full";
+    case Mode::minimal:return "minimal";
+    case Mode::telemetry:return "telemetry";
+    default:return "off";
+    }
+}
 inline constexpr float mph_per_mps=2.236936f,kmh_per_mps=3.6f;
-struct Tyre {int grade{};float worn{};bool burst{};};
+struct Tyre {int grade{};float worn{};bool burst{};float temp{-1.f};uint8_t surface{};float load{};float slip_lat{};float slip_long{};};
 // One tick's readings of the player's car.
 struct Sample {
     // The garage's key for the car.
@@ -27,7 +34,7 @@ struct Sample {
     // The gearbox's own numbers; `gears` is false while it cannot be read.
     bool gears{};
     int engaged{},first{1},reverse{};
-    float throttle{},brake{};
+    float throttle{},brake{},clutch{},steer_deg{};
     bool handbrake{},engine_running{true};
     // 1 sound, 0 dead: the title's own scale.
     float engine_health{1.f};
@@ -53,6 +60,8 @@ struct Sample {
     const char* key{"F2"};
     // A view from the driver's seat, where the car's own dials are in sight.
     bool first_person{};
+    // Active road surface group (wheel::Surface, 0 = unknown).
+    uint8_t road_surface{};
 };
 // What to draw.
 struct View {
@@ -76,6 +85,10 @@ struct View {
     // ended, and the best of this sitting. Negative for none.
     float launch{-1.f},best{-1.f};
     bool launching{};
+    // Additional Stage 6 performance traps (populated from perf::Timer).
+    float quarter_s{-1.f},quarter_trap{};
+    float brake_dist_m{-1.f},brake_s{-1.f};
+    float rolling_s{-1.f};
     bool traction_lit{},stability_lit{};
     // A line for a moment, and one for as long as something is wrong.
     std::string notice,warning;
@@ -103,8 +116,8 @@ public:
         if(!pressed)return false;
         if(shift){metric=!metric;say(metric?"SPEED IN KM/H":"SPEED IN MPH",1.8f);launch_=best_=-1.f;running_=false;top_=0.f;}
         else {
-            mode=mode==Mode::full?Mode::minimal:mode==Mode::minimal?Mode::off:Mode::full;
-            say(mode==Mode::full?"DASHBOARD FULL":mode==Mode::minimal?"DASHBOARD MINIMAL":"DASHBOARD OFF",1.8f);
+            mode=mode==Mode::full?Mode::minimal:mode==Mode::minimal?Mode::telemetry:mode==Mode::telemetry?Mode::off:Mode::full;
+            say(mode==Mode::full?"DASHBOARD FULL":mode==Mode::minimal?"DASHBOARD MINIMAL":mode==Mode::telemetry?"TELEMETRY PAGE":"DASHBOARD OFF",1.8f);
         }
         return true;
     }
@@ -132,7 +145,7 @@ public:
 
         View out{};
         out.car=s;out.metric=metric;out.time=time_;
-        out.layout=mode==Mode::off?Mode::off:s.first_person||mode==Mode::minimal?Mode::minimal:Mode::full;
+        out.layout=mode==Mode::off?Mode::off:mode==Mode::telemetry?Mode::telemetry:(s.first_person||mode==Mode::minimal?Mode::minimal:Mode::full);
         out.speed=int(std::min(speed*unit+0.5f,999.f));
         const auto ease=[dt](float tau){return 1.f-std::exp(-dt/tau);};
         const float revs=s.rpm&&std::isfinite(*s.rpm)?std::clamp(*s.rpm,0.f,30000.f):0.f;

@@ -22,6 +22,8 @@ public:
         // The game's window is in front; the player sits in a standing car.
         bool in_front{},may_stay{};
         vise::NativeHandle car{};
+        // Optional held action from a DirectInput steering wheel's buttons/D-pad.
+        Action wheel_action{Action::none};
     };
     // `shared` is the drawing kit when the dashboard uses it too; its owner then
     // releases it. Without one the shop has its own.

@@ -72,5 +72,7 @@ static void swaying() {
 void map_headings() {
     require(map_heading(0.f)==0&&map_heading(90.4f)==90&&map_heading(-90.f)==-90,"as they are");
     require(map_heading(190.f)==-170&&map_heading(-190.f)==170&&map_heading(360.f)==0&&map_heading(-360.f)==0,"brought round");
+    require(map_heading_rad(0.f)==0&&map_heading_rad(1.5707963f)==90&&map_heading_rad(-1.5707963f)==-90,"radians converted to whole degrees");
+    require(std::abs(map_heading_rad(3.1415926f))==180,"pi radians is +-180 degrees");
 }
 int main(){keys();seats();faces();swaying();map_headings();std::cout<<"drive camera tests passed\n";}

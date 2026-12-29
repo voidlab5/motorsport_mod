@@ -14,6 +14,7 @@
 // Memory is a type with `bool read(uintptr_t, void*, size_t)` and `bool
 // write(uintptr_t, const void*, size_t)`, so the tests can stand in for the
 // title.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -127,4 +128,20 @@ private:
     CentreShares own_{};
     uint64_t writes_{};
 };
+
+// Stage 9: Active/adaptive AWD centre differential split.
+// Shifts torque toward the front axle when rear wheels slip under throttle,
+// and slightly rearward if front wheels wash out. 0 strength = pass-through.
+inline int active_awd_front(int base_front_pct,float front_slip,float rear_slip,
+                            float throttle,float speed_mps,int strength_pct) noexcept {
+    const int base=std::clamp(base_front_pct,centre_min,centre_max);
+    if(strength_pct<=0||!std::isfinite(front_slip+rear_slip+throttle+speed_mps))return base;
+    if(throttle<0.15f||speed_mps<1.5f)return base;
+    const float scale=std::clamp(float(strength_pct)*0.01f,0.f,1.f);
+    const float diff=rear_slip-front_slip;
+    float shift=0.f;
+    if(diff>0.05f)shift=std::min((diff-0.05f)*60.f,25.f)*scale;
+    else if(diff<-0.05f)shift=-std::min((-diff-0.05f)*40.f,15.f)*scale;
+    return std::clamp(int(std::lround(float(base)+shift)),centre_min,centre_max);
+}
 }

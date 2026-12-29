@@ -216,12 +216,14 @@ void EngineAudio::tick(const std::optional<VehicleReading>& driver,uint64_t mode
                 const audio::Target to{car_,audio::engine_of(model),known?figures.idle*engine_rpm_per_rad:0.f,
                                        known?figures.limit*engine_rpm_per_rad:0.f,audio::Kit(kit),pipes_};
                 feed.target.put(to);
-                std::ostringstream row;row.imbue(std::locale::classic());
-                const double at=seconds();
-                row<<"C,"<<audio::stamp(at)<<','<<car_<<','<<int(to.engine)<<','<<std::hex<<model<<std::dec<<','<<to.idle<<','<<to.redline<<','<<kit<<",,\n";
-                audio::write_rows(row,at,car_,pipes_);
-                if(!header_)header_=io::append(dir_/("engine-audio-feed-"+token_+".csv"),std::string(audio::feed_header)+row.str());
-                else (void)io::append(dir_/("engine-audio-feed-"+token_+".csv"),row.str());
+                if(io::present(L"enable-trace-logs")){
+                    std::ostringstream row;row.imbue(std::locale::classic());
+                    const double at=seconds();
+                    row<<"C,"<<audio::stamp(at)<<','<<car_<<','<<int(to.engine)<<','<<std::hex<<model<<std::dec<<','<<to.idle<<','<<to.redline<<','<<kit<<",,\n";
+                    audio::write_rows(row,at,car_,pipes_);
+                    if(!header_)header_=io::append(dir_/("engine-audio-feed-"+token_+".csv"),std::string(audio::feed_header)+row.str());
+                    else (void)io::append(dir_/("engine-audio-feed-"+token_+".csv"),row.str());
+                }
             }
             heard_car.store(car_,std::memory_order_relaxed);
             heard_until.store(now+lease_ms,std::memory_order_relaxed);
@@ -257,12 +259,13 @@ void EngineAudio::idle() noexcept {
 }
 void EngineAudio::write_trace() noexcept {
     try {
+        const bool log=io::present(L"enable-trace-logs");
         std::ostringstream out;out.imbue(std::locale::classic());
         audio::EngineTick t;audio::Flame f;
         const auto rows=rows_;
-        while(trace_ticks.pop(t))if(rows_<max_rows){++rows_;audio::write_row(out,t);}
-        while(trace_flames.pop(f))if(rows_<max_rows){++rows_;audio::write_row(out,f);}
-        if(header_&&rows_>rows)(void)io::append(dir_/("engine-audio-feed-"+token_+".csv"),out.str());
+        while(trace_ticks.pop(t))if(log&&rows_<max_rows){++rows_;audio::write_row(out,t);}
+        while(trace_flames.pop(f))if(log&&rows_<max_rows){++rows_;audio::write_row(out,f);}
+        if(log&&header_&&rows_>rows)(void)io::append(dir_/("engine-audio-feed-"+token_+".csv"),out.str());
     }catch(...){}
 }
 void EngineAudio::report(bool force) noexcept {

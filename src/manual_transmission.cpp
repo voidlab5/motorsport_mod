@@ -95,12 +95,15 @@ struct Physics {
     std::array<LaunchRow,launch_capacity> launch_rows{};
     // Engine speed as the reference game treats it (engine_rev.hpp).
     EngineProof engine_proof{};bool engine_proved{};float throttle{};
-    uint64_t rev_caps{},neutral_steps{};
+    uint64_t rev_caps{},two_step_caps{},neutral_steps{};
     // Peak engine and shaft speed for a while after a completed downshift.
     ShiftTrack settle{};uint64_t settle_until{};
     // The H-pattern lever's gear, and how many forward gears the car has.
     Lever lever{};
     int gear_count{};
+    // Crisp auto-mode redline upshift assist (manual_policy.hpp).
+    AutoUpshift auto_upshift{};
+    uint64_t auto_upshifts{};
 };
 // A generation that owns a reachable relay is pinned until process exit. The
 // unmodified stock path remains callable even for an already fetched CALL.
@@ -143,7 +146,10 @@ bool clutch_installed{};
 constexpr int no_lever=100;
 PedalState wheel_clutch{};
 std::atomic<int> wheel_lever{no_lever},wheel_paddle{};
-std::atomic<bool> wheel_needs_clutch{},lever_neutral{};
+std::atomic<bool> wheel_needs_clutch{},lever_neutral{},live_reverse{};
+std::atomic<float> two_step_rpm_target{};
+std::atomic<int> auto_upshift_pct{98};
+std::atomic<bool> auto_writes_ok{false};
 float real_pedal(uint64_t now) noexcept {return std::max(pedal.value(now),wheel_clutch.value(now));}
 float live_pedal(uint64_t now) noexcept {return lever_neutral.load()?1.f:real_pedal(now);}
 // The pull-away on the automatic clutch (launch_clutch.hpp). The engine object
@@ -155,7 +161,7 @@ bool launching{};
 // Reference caps the revs at the limit in every state. Writes the engine speed only,
 // and only to the object proved to be this car's. Returns the speed everything
 // after this point should see.
-float cap_revs(float passed) noexcept {
+float cap_revs(float passed,uint64_t now,float throttle) noexcept {
     const auto object=physics.identity.engine;
     physics.engine_proved=false;
     if(!object)return passed;
@@ -164,9 +170,17 @@ float cap_revs(float passed) noexcept {
         const float idle=*reinterpret_cast<const float*>(object+engine_idle);
         const float limit=*reinterpret_cast<const float*>(object+engine_limit);
         physics.engine_proved=physics.engine_proof.check(*stored,passed)&&plausible_engine(passed,idle,limit);
-        if(!physics.engine_proved||passed<=rev_cap(limit))return passed;
-        *stored=rev_cap(limit);++physics.rev_caps;
-        return rev_cap(limit);
+        if(!physics.engine_proved)return passed;
+        const float launch_rpm=two_step_rpm_target.load(std::memory_order_relaxed);
+        const float spd=speed_now.load(std::memory_order_relaxed);
+        const bool clutch_open=bite_engagement(live_pedal(now))<=0.05f;
+        const bool launch_armed=launch_rpm>0.f&&clutch_open&&spd>=0.f&&spd<=0.8f&&std::abs(throttle)>0.2f;
+        const float cap=effective_rev_cap(idle,limit,launch_rpm,launch_armed);
+        if(passed<=cap)return passed;
+        *stored=cap;
+        if(launch_armed&&cap<rev_cap(limit))++physics.two_step_caps;
+        else ++physics.rev_caps;
+        return cap;
     }__except(EXCEPTION_EXECUTE_HANDLER){physics.engine_proved=false;physics.engine_proof={};return passed;}
 }
 // Every pull-away is recorded; the engagement is lowered only with the opt-in.
@@ -233,7 +247,8 @@ bool read_frame(uintptr_t g,float engine,float top,float idle,uint64_t now,Manua
         f.gearless=*reinterpret_cast<const uint8_t*>(g+0xf5)!=0;
         f.torque_cut=(f.drive_state==1||f.drive_state==2)&&*reinterpret_cast<const uint8_t*>(g+0x6c)!=0;
         f.rpm=engine*9.5492965855f;f.redline=top*9.5492965855f;f.idle_rpm=idle*9.5492965855f;
-        f.stationary=physics.parked&&now>=physics.driver_stamp&&now-physics.driver_stamp<=400;
+        const float live_spd=speed_now.load(std::memory_order_relaxed);
+        f.stationary=live_spd>=0.f?live_spd<=0.8f:(physics.parked&&now>=physics.driver_stamp&&now-physics.driver_stamp<=800);
         f.final_drive=*reinterpret_cast<const float*>(g+final_gear);
         const auto ratios=*reinterpret_cast<const float* const*>(g+ratio_list);
         if(!ratios||f.count<2||f.count>16)return false;
@@ -325,7 +340,7 @@ float read_speed(vise::Host host,vise::NativeHandle vehicle) noexcept {
 }
 void disarm(ManualResult reason) noexcept {
     neutral.release();abort_shift(reason);flush_settle(GetTickCount64());physics.lock_pending=0;physics.lock_until=0;physics.active=false;physics.test=false;physics.target=-1;physics.delta=0;physics.reason=reason;
-    physics.lever={};lever_neutral.store(false);
+    physics.lever={};physics.auto_upshift.reset();lever_neutral.store(false);live_reverse.store(false);
 }
 bool engine_switch_available(vise::Host host) noexcept {
     namespace N=vise::natives;
@@ -360,12 +375,13 @@ float dispatch(uintptr_t g,float throttle,float idle,float top,float engine,uint
     const auto ours=LONG64(reinterpret_cast<uintptr_t>(swapped_ratios.data()));
     auto* limits=reinterpret_cast<volatile LONG64*>(g+0xd8);
     float revs=engine;
+    float stock_throttle=throttle;
     __try {
         ManualFrame f{};
         const auto now=GetTickCount64();
         if(g!=physics.identity.gearbox||g!=target_pointer.load(std::memory_order_relaxed)||now>physics.lease||(physics.test&&now>physics.test_deadline)){
             physics.warm=0;physics.gears_on=false;disarm(ManualResult::expired);target_pointer.store(0,std::memory_order_release);
-        }else if(!read_frame(g,revs=physics.active?cap_revs(engine):engine,top,idle,now,f)){
+        }else if(!read_frame(g,revs=physics.active?cap_revs(engine,now,throttle):engine,top,idle,now,f)){
             physics.warm=0;disarm(ManualResult::invalid);
         }else {
             ++physics.calls;if(physics.warm<5)++physics.warm;
@@ -420,6 +436,7 @@ float dispatch(uintptr_t g,float throttle,float idle,float top,float engine,uint
             }
             const int paddle=wheel_paddle.exchange(0);
             if(physics.active){
+                physics.auto_upshift.reset();
                 int delta=physics.delta;physics.delta=0;
                 const int lever=wheel_lever.load(std::memory_order_relaxed);
                 if(!delta&&lever==no_lever)delta=paddle;
@@ -442,7 +459,7 @@ float dispatch(uintptr_t g,float throttle,float idle,float top,float engine,uint
                 }
                 ManualDecision d;
                 if(lever!=no_lever){
-                    const bool open=!wheel_needs_clutch.load()||bite_engagement(real_pedal(now))<=0.f;
+                    const bool open=!wheel_needs_clutch.load()||bite_engagement(real_pedal(now))<=0.15f;
                     const int gear=lever_gear(physics.lever,f,lever,open);
                     lever_neutral.store(gear<0);
                     d=manual_select(f,physics.target,gear);
@@ -454,6 +471,8 @@ float dispatch(uintptr_t g,float throttle,float idle,float top,float engine,uint
                 if(!d.constrain)disarm(d.result);
                 else {
                     physics.target=d.target;
+                    stock_throttle=manual_stock_throttle(throttle,f,d);
+                    live_reverse.store(f.reverse>=0&&(d.target==f.reverse||f.engaged==f.reverse));
                     if(timing_observed){
                         if(physics.shift.active&&d.target!=physics.shift.to)abort_shift(d.result);
                         if(delta){
@@ -483,10 +502,23 @@ float dispatch(uintptr_t g,float throttle,float idle,float top,float engine,uint
                         }else {++physics.conflicts;disarm(ManualResult::conflict);fatal=true;}
                     }
                 }
+            }else if(physics.warm>=5&&!fatal&&auto_writes_ok.load(std::memory_order_relaxed)){
+                const int prev_hold=physics.auto_upshift.hold_gear;
+                const auto au=auto_upshift_decide(physics.auto_upshift,f,throttle,road,now,auto_upshift_pct.load(std::memory_order_relaxed));
+                if(au.nudge){
+                    old_pair=gearbox_limit_word(f.maximum,f.minimum);
+                    new_pair=gearbox_limit_word(au.maximum,au.minimum);
+                    if(old_pair!=new_pair){
+                        if(uint64_t(InterlockedCompareExchange64(limits,LONG64(new_pair),LONG64(old_pair)))==old_pair){
+                            changed=true;++physics.writes;
+                            if(physics.auto_upshift.hold_gear!=prev_hold)++physics.auto_upshifts;
+                        }else {++physics.conflicts;disarm(ManualResult::conflict);fatal=true;}
+                    }
+                }
             }
         }
         before_stock=qpc();
-        result=stock(g,throttle,idle,top,revs,flag,a7,a8,a9,a10,a11,a12,a13,a14);
+        result=stock(g,stock_throttle,idle,top,revs,flag,a7,a8,a9,a10,a11,a12,a13,a14);
         after_stock=qpc();
         if(trace_this_step){
             // Same verified component and exact native call only. No clutch,
@@ -706,7 +738,7 @@ void ManualTransmission::report(bool force) noexcept {
            <<"\nclutch_samples="<<snapshot.clutch_samples<<"\nclutch_invalid="<<snapshot.clutch_invalid
            <<"\nclutch_moving="<<snapshot.clutch_moving<<"\nclutch_coupled_candidates="<<snapshot.clutch_coupled
            <<"\ntoggle_presses="<<toggle_presses_<<"\non_ms="<<on_ms_<<"\nexit="<<exit_<<"\nengine_moves="<<engine_moves_<<"\nengine_proved="<<snapshot.engine_proved<<"\nneutral_steps="<<snapshot.neutral_steps
-           <<"\nrev_caps="<<snapshot.rev_caps<<"\nthrottle="<<snapshot.throttle
+           <<"\nrev_caps="<<snapshot.rev_caps<<"\ntwo_step_rpm="<<two_step_rpm_target.load(std::memory_order_relaxed)<<"\ntwo_step_caps="<<snapshot.two_step_caps<<"\nauto_upshift_pct="<<auto_upshift_pct.load(std::memory_order_relaxed)<<"\nauto_upshifts="<<snapshot.auto_upshifts<<"\nthrottle="<<snapshot.throttle
            <<"\nroad="<<(road_mode_&&(armed_||snapshot.active))<<"\nroad_ended="<<road_.ended()<<"\nai_drive="<<ai_.active()<<"\ntraffic_off="<<traffic_frames_<<"\ntraffic_capped="<<traffic_.capped()<<"\nnearby_vehicles="<<(nearby_.listed<0?-1:nearby_.existing)<<"\nnearby_moving="<<(nearby_.listed<0?-1:nearby_.moving)
            <<"\nspeed_mps="<<snapshot.driver_speed<<"\nstep_down="<<snapshot.step_down
            <<"\npedal="<<live_pedal(now)<<"\nclutch_hook="<<clutch_installed<<"\npedal_steps="<<pedal_steps.load()<<"\nclutch_key="<<clutch_vk_<<"\nclutch_presses="<<clutch_presses_
@@ -728,7 +760,10 @@ void ManualTransmission::report(bool force) noexcept {
         }
         out<<'\n';
         if(!io::replace(dir_/"manual-status.txt",out.str()))target_pointer.store(0,std::memory_order_release);
+        const bool trace_logs=io::present(L"enable-trace-logs");
         if(snapshot.event_id>last_event_){
+            if(!trace_logs){last_event_=snapshot.event_id;}
+            else {
             std::ostringstream events;events.imbue(std::locale::classic());
             if(!last_event_)events<<"id,tick_ms,event,reason,from,to,engaged,wanted,state,rate,native_duration_s,native_elapsed_s,simulation_s,wall_ms,request_ms,matched,adjusted,cut_steps,predicted_rpm,redline_rpm,gate,min_gate,clutch,clutch_target,engine_rpm,shaft_rpm,shaft_valid,cut,stationary,idle_rpm,speed_mps,from_ratio,to_ratio,peak_rpm,peak_shaft_rpm,pedal\n";
             const auto first=std::max(last_event_+1,snapshot.event_id>=event_capacity?snapshot.event_id-event_capacity+1:1);
@@ -737,24 +772,33 @@ void ManualTransmission::report(bool force) noexcept {
                     <<','<<e.at.engine_rpm<<','<<e.at.shaft_rpm<<','<<e.at.shaft_valid<<','<<e.at.cut<<','<<e.at.stationary<<','<<e.at.idle_rpm<<','<<e.at.speed<<','<<e.at.from_ratio<<','<<e.at.to_ratio<<','<<e.peak_rpm<<','<<e.peak_shaft_rpm<<','<<e.at.pedal<<'\n';}
             if(io::append(dir_/("shift-events-"+token_+".csv"),events.str()))last_event_=snapshot.event_id;
             else target_pointer.store(0,std::memory_order_release);
+            }
         }
         if(snapshot.drive_samples>last_drive_sample_){
+            if(!trace_logs){last_drive_sample_=snapshot.drive_samples;}
+            else {
             std::ostringstream rows;rows.imbue(std::locale::classic());
             if(!last_drive_sample_)rows<<drive_header;
             const auto begin=std::max(last_drive_sample_+1,snapshot.drive_samples>=drive_capacity?snapshot.drive_samples-drive_capacity+1:1);
             for(uint64_t i=begin;i<=snapshot.drive_samples;++i)write_drive_row(rows,snapshot.drive_rows[(i-1)%drive_capacity]);
             if(io::append(dir_/("drive-"+token_+".csv"),rows.str()))last_drive_sample_=snapshot.drive_samples;
             else target_pointer.store(0,std::memory_order_release);
+            }
         }
         if(snapshot.launch_samples>last_launch_sample_){
+            if(!trace_logs){last_launch_sample_=snapshot.launch_samples;}
+            else {
             std::ostringstream rows;rows.imbue(std::locale::classic());
             if(!last_launch_sample_)rows<<"tick_ms,engine_rpm,wheel_rpm,engine_torque,full_slip_torque,stock_engagement,engagement\n";
             const auto begin=std::max(last_launch_sample_+1,snapshot.launch_samples>=launch_capacity?snapshot.launch_samples-launch_capacity+1:1);
             for(uint64_t i=begin;i<=snapshot.launch_samples;++i){const auto& r=snapshot.launch_rows[(i-1)%launch_capacity];
                 rows<<r.tick<<','<<r.engine_rpm<<','<<r.wheel_rpm<<','<<r.torque<<','<<r.full<<','<<r.stock<<','<<r.written<<'\n';}
             if(io::append(dir_/("launch-"+token_+".csv"),rows.str()))last_launch_sample_=snapshot.launch_samples;
+            }
         }
         if(snapshot.clutch_samples>last_clutch_sample_){
+            if(!trace_logs&&!io::present(L"enable-clutch-probe")&&!io::present(L"enable-input-trace")){last_clutch_sample_=snapshot.clutch_samples;}
+            else {
             std::ostringstream trace;trace.imbue(std::locale::classic());
             if(!last_clutch_sample_)trace<<"id,tick_ms,vehicle_lo,vehicle_hi,valid,ratio_matches,moving,coupled_candidate,speed_mps,dt,throttle,engine_rpm,redline_rpm,shaft_rad_s,shaft_rpm,engine_minus_shaft_rpm,lower_gear_rpm,engaged,wanted,state,ratio_scale,gear_ratio,effective_ratio,ramp,slip,capacity,coupling,target,gate,cut,post_engaged,post_wanted,post_state,post_coupling,post_target,post_gate,post_cut\n";
             const auto begin=std::max(last_clutch_sample_+1,snapshot.clutch_samples>=clutch_capacity?snapshot.clutch_samples-clutch_capacity+1:1);
@@ -767,6 +811,7 @@ void ManualTransmission::report(bool force) noexcept {
             }
             if(io::append(dir_/("clutch-trace-"+token_+".csv"),trace.str()))last_clutch_sample_=snapshot.clutch_samples;
             else target_pointer.store(0,std::memory_order_release);
+            }
         }
     }catch(...){target_pointer.store(0,std::memory_order_release);}
 }
@@ -779,15 +824,21 @@ bool ManualTransmission::clutch_probe_demand(bool requested) noexcept {
 void ManualTransmission::wheel(const WheelGears& w) noexcept {
     const auto now=GetTickCount64();
     if(!w.connected){
-        wheel_lever.store(no_lever);wheel_paddle.store(0);wheel_clutch.drop();
+        wheel_lever.store(no_lever);wheel_paddle.store(0);wheel_clutch.drop();wheel_gas_=0.f;two_step_rpm_target.store(0.f,std::memory_order_relaxed);
+        auto_upshift_pct.store(98,std::memory_order_relaxed);
         return;
     }
     wheel_lever.store(w.h_pattern?w.lever:no_lever);wheel_needs_clutch.store(w.has_clutch);
     const bool ours=hud_.active&&!road_mode_;
     wheel_clutch.set_analog(ours?w.clutch:0.f,now);
+    wheel_gas_=ours&&std::isfinite(w.gas)?std::clamp(w.gas,0.f,1.f):0.f;
+    two_step_rpm_target.store(ours&&std::isfinite(w.two_step_rpm)&&w.two_step_rpm>0.f?w.two_step_rpm:0.f,std::memory_order_relaxed);
+    auto_upshift_pct.store(w.auto_upshift_pct<=0?0:std::clamp(w.auto_upshift_pct,80,100),std::memory_order_relaxed);
     if(ours&&w.clutch>0.05f)pedal_used_=true;
     if(ours&&w.up!=w.down)wheel_paddle.store(w.up?1:-1);
 }
+bool ManualTransmission::in_reverse() const noexcept {return hud_.active&&live_reverse.load(std::memory_order_relaxed);}
+bool ManualTransmission::in_neutral() const noexcept {return hud_.active&&lever_neutral.load(std::memory_order_relaxed);}
 // Every script tick, ahead of the plugin's sampling throttle.
 void ManualTransmission::frame() noexcept {
     const auto now=GetTickCount64();
@@ -821,7 +872,9 @@ void ManualTransmission::stall_frame(uint64_t now) noexcept {
     // The accelerator counts too, key or trigger, in case the game drops the
     // throttle of a dead engine.
     const bool accelerate=owner==GetCurrentProcessId()&&(GetAsyncKeyState('W')&0x8000)!=0;
-    const StallInput in{pedal_used_,bite_engagement(live_pedal(now)),wheels,idle_rpm,accelerate?1.f:std::max(throttle,pad_gas_)};
+    const float gas=accelerate?1.f:std::max({throttle,pad_gas_,wheel_gas_});
+    const float engagement=lever_neutral.load()?0.f:bite_engagement(live_pedal(now));
+    const StallInput in{pedal_used_,engagement,wheels,idle_rpm,gas};
     const auto event=stall_step(stalled_,in);
     if(event==StallEvent::stalled){
         ++stalls_;stall_vehicle_=driver_vehicle_;engine_off_=switch_engine(false);engine_checked_=now;
@@ -834,6 +887,7 @@ void ManualTransmission::stall_frame(uint64_t now) noexcept {
     engine_dead.store(stalled_);hud_.stalled=stalled_;
     if(event==StallEvent::none)return;
     engine_running_=engine_running(host_,stall_vehicle_);
+    if(!io::present(L"enable-trace-logs"))return;
     try {
         std::ostringstream row;row.imbue(std::locale::classic());
         if(stalls_==1&&!restarts_)row<<"tick_ms,event,wheel_rpm,idle_rpm,engagement,throttle,engine_running\n";
@@ -863,6 +917,7 @@ void ManualTransmission::idle(bool keep_gearbox) noexcept {
     const bool available=writes_enabled()&&!fatal;
     // Ordinary idle path never queries natives, filesystem or component data.
     if(!keep_gearbox&&reported_idle_&&!installed&&!armed_&&!hud_.active&&hud_.available==available&&!view_.available)return;
+    if(!keep_gearbox)auto_writes_ok.store(false,std::memory_order_relaxed);
     if(!keep_gearbox)target_pointer.store(0,std::memory_order_release);
     armed_=false;test_mode_=false;
     hud_={available,false,false};
@@ -935,8 +990,10 @@ void ManualTransmission::keep_gears(const VehicleReading& driver) {
     const auto identity=backend_.observe_manual_target(driver.vehicle);
     if(!identity||!check_target(*identity)){why_="gearbox-unavailable";idle();hook_reason="driver-gearbox-unavailable";report(true);return;}
     if(page_open_)watched_.insert(driver.model);
-    const bool watched=book_.count(driver.model)||close_.count(driver.model)||watched_.count(driver.model);
+    const bool want_auto=writes_enabled()&&!fatal&&auto_upshift_pct.load(std::memory_order_relaxed)>0;
+    const bool watched=want_auto||book_.count(driver.model)||close_.count(driver.model)||watched_.count(driver.model);
     if(watched&&!installed&&!install(identity->image)){why_="hook-not-installed";idle();report(true);return;}
+    auto_writes_ok.store(want_auto,std::memory_order_relaxed);
     reported_idle_=false;
     driver_vehicle_=driver.vehicle;
     trace_all.store(io::present(L"enable-input-trace"));
@@ -962,7 +1019,9 @@ void ManualTransmission::tick(const std::optional<VehicleReading>& driver,bool f
         const bool road=road_.allowed(road_marker,now);
         const bool test_probe=test_marker&&driver&&driver->speed_mps<=0.5f;
         const bool clutch_probe=clutch_probe_demand(probe_marker)&&!test_probe;
-        const bool gears=driver&&!inhibited&&!fatal&&allow&&(page_open_||book_.count(driver->model)||close_.count(driver->model)||watched_.count(driver->model));
+        const bool want_auto=auto_upshift_pct.load(std::memory_order_relaxed)>0;
+        const bool gears=driver&&!inhibited&&!fatal&&allow&&(want_auto||page_open_||book_.count(driver->model)||close_.count(driver->model)||watched_.count(driver->model));
+        auto_writes_ok.store(allow&&!inhibited&&!fatal&&want_auto,std::memory_order_relaxed);
         const auto stop=[&]{if(gears){idle(true);keep_gears(*driver);}else idle();};
         if(probe_marker&&test_marker){clutch_probe_exhausted_=true;why_="test-markers";stop();return;}
         if(road_marker&&(test_marker||probe_marker)){road_.end();why_="test-markers";stop();return;}
@@ -1099,6 +1158,7 @@ void ManualTransmission::tick(const std::optional<VehicleReading>& driver,bool f
     }catch(...){why_="exception";idle();}
 }
 void ManualTransmission::shutdown() noexcept {
+    auto_writes_ok.store(false,std::memory_order_relaxed);
     target_pointer.store(0,std::memory_order_release);armed_=false;
     // Pinning retains the late-return path. Never indefinitely block the host
     // if a stock physics call is suspended when the loader asks to unload.

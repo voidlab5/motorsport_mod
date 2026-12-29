@@ -71,8 +71,11 @@ bool signatures(uintptr_t image) noexcept {
     constexpr unsigned char loop[]={0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x55,0x53,0x48,0x81,0xec,0x58,0x01,0x00,0x00};
     constexpr unsigned char share[]={0xc5,0xfa,0x10,0x94,0x0f,0xd8,0x06,0x00,0x00};
     constexpr unsigned char torque[]={0xc4,0xe2,0x79,0xa9,0x94,0x0f,0xfc,0x06,0x00,0x00,0xc5,0xfa,0x11,0x94,0x0f,0xfc,0x06,0x00,0x00};
+    uint8_t first=0xe9;
+    const bool loop_ok=bytes_match(image+loop_rva,loop,sizeof(loop))||
+        (bytes_match(image+loop_rva,&first,1)&&bytes_match(image+loop_rva+12,loop+12,sizeof(loop)-12));
     return bytes_match(image+site_rva[0]-13,before_full,sizeof(before_full))&&
-        bytes_match(image+site_rva[1]-13,before_second,sizeof(before_second))&&bytes_match(image+loop_rva,loop,sizeof(loop))&&
+        bytes_match(image+site_rva[1]-13,before_second,sizeof(before_second))&&loop_ok&&
         bytes_match(image+0x519b9e1,share,sizeof(share))&&bytes_match(image+0x519b9f0,torque,sizeof(torque));
 }
 bool swap(uintptr_t word_at,uint64_t expected,uint64_t replacement) noexcept {

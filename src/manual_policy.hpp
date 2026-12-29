@@ -144,6 +144,71 @@ inline ManualDecision manual_select(const ManualFrame& f,int target,int gear) no
     d.target=gear;d.minimum=gear;d.maximum=gear;
     d.constrain=true;return d;
 }
+// The title's gearbox update (FUN_145199c60) compares sign(throttle) against
+// the engaged gear's ratio sign (treating 0.0 as positive, and also forcing
+// first gear when |throttle| < 0.1 at > 0.1 rad/s) BEFORE clamping wanted to
+// [min, max]. With clutch down that causes rapid 1st <-> reverse cycling.
+// Feed stock a direction-consistent throttle whenever manual constrains the box.
+inline float manual_stock_throttle(float throttle,const ManualFrame& f,const ManualDecision& d) noexcept {
+    if(!d.constrain||f.reverse<0)return throttle;
+    const float t=std::isfinite(throttle)?throttle:0.f;
+    if(d.target==f.reverse)return std::min(-std::abs(t),-0.15f);
+    if(f.engaged==f.reverse)return std::max(t,0.15f);
+    return t<0.f?0.f:t;
+}
+// Crisp automatic upshift assist: when manual mode is OFF, GTA VI's stock
+// automatic gearbox can linger 700+ ms past redline (especially with raised
+// rev limits). Once sustained near redline under positive throttle in a forward
+// gear below top gear, nudges g+0xdc (minimum) up by 1 using the same CAS
+// save/restore so GTA's native shift state machine upshifts promptly.
+struct AutoUpshift {
+    uint64_t high_since{};
+    uint64_t hold_until{};
+    uint64_t cooldown_until{};
+    int hold_gear{-1};
+    void reset() noexcept {*this=AutoUpshift{};}
+};
+struct AutoUpshiftDecision {
+    bool nudge{};
+    int minimum{};
+    int maximum{};
+};
+inline AutoUpshiftDecision auto_upshift_decide(
+    AutoUpshift& s,const ManualFrame& f,float throttle,float speed_mps,
+    uint64_t now_ms,int threshold_pct=98) noexcept {
+    if(threshold_pct<=0||!valid_manual_frame(f)||f.engaged<f.first||f.engaged>=f.maximum||
+       !std::isfinite(throttle)||throttle<0.25f||!std::isfinite(speed_mps)||speed_mps<2.0f){
+        s.high_since=0;s.hold_gear=-1;s.hold_until=0;
+        return {};
+    }
+    const int pct=std::clamp(threshold_pct,80,100);
+    if(s.hold_gear>f.first&&now_ms<s.hold_until){
+        if(f.wanted>=s.hold_gear||f.engaged>=s.hold_gear){
+            s.cooldown_until=now_ms+350;s.hold_gear=-1;s.hold_until=0;s.high_since=0;
+            return {};
+        }
+        if(s.hold_gear<=f.maximum)return {true,s.hold_gear,f.maximum};
+        s.hold_gear=-1;s.hold_until=0;
+    }
+    if(now_ms<s.cooldown_until||f.engaged!=f.wanted||f.drive_state>2){
+        s.high_since=0;
+        return {};
+    }
+    const float trigger=f.redline*(float(pct)*0.01f);
+    if(f.rpm>=trigger){
+        if(!s.high_since)s.high_since=now_ms;
+        if(now_ms>=s.high_since&&now_ms-s.high_since>=90){
+            const int next=f.engaged+1;
+            if(next<=f.maximum){
+                s.hold_gear=next;s.hold_until=now_ms+220;s.high_since=0;
+                return {true,next,f.maximum};
+            }
+        }
+    }else if(f.rpm<trigger*0.96f){
+        s.high_since=0;
+    }
+    return {};
+}
 }
 
 

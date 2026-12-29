@@ -62,7 +62,36 @@ int main(){
     d=manual_select(h,2,-1);check(d.constrain&&d.target==2&&d.result==ManualResult::held,"neutral keeps the gear it was in");
     h.wanted=2;d=manual_select(h,-1,2);check(!d.constrain&&d.result==ManualResult::shifting,"not taken over mid-shift");h.wanted=1;
     h.rpm=NAN;check(!manual_select(h,1,1).constrain,"NaN refused with the lever");
-    std::cout<<"Manual transmission policy tests passed: forward shift, reverse, reference downshifts, clutch/shift, script bounds, gearless, invalid ratios, NaN and top gear.\n";
+    // Stock gearbox throttle conditioning (FUN_145199c60 reverse <-> 1st ping-pong fix).
+    ManualFrame rv{4,0,3,0,0,1,0,1,800,6000,{-2.124f,2.202f,1.35f,1.f},false};
+    auto dr=manual_select(rv,0,0);
+    check(manual_stock_throttle(0.f,rv,dr)<=-0.15f,"reverse with 0 throttle stays strictly negative");
+    check(manual_stock_throttle(0.5f,rv,dr)<=-0.5f,"reverse with positive throttle flips negative");
+    check(manual_stock_throttle(-0.6f,rv,dr)<=-0.6f,"reverse preserves stronger negative throttle");
+    check(manual_stock_throttle(NAN,rv,dr)<=-0.15f,"reverse sanitizes NaN");
+    auto df=manual_select(rv,0,1);
+    check(manual_stock_throttle(0.f,rv,df)>=0.15f,"leaving reverse into first nudges positive");
+    rv.engaged=rv.wanted=1;df=manual_select(rv,1,1);
+    check(manual_stock_throttle(-0.4f,rv,df)==0.f,"braking in first cannot request reverse");
+    check(manual_stock_throttle(0.35f,rv,df)==0.35f,"forward positive throttle passes through");
+    // Crisp auto-mode redline upshift assist.
+    AutoUpshift au{};
+    ManualFrame af{5,0,4,2,2,1,0,1,7900,8000,{-2.8f,3.6f,2.2f,1.6f,1.2f},false};
+    check(!auto_upshift_decide(au,af,0.9f,30.f,1000,98).nudge,"starts timer at 98% redline");
+    check(!auto_upshift_decide(au,af,0.9f,30.f,1050,98).nudge,"waits 90ms anti-bounce");
+    auto ad=auto_upshift_decide(au,af,0.9f,30.f,1100,98);
+    check(ad.nudge&&ad.minimum==3&&ad.maximum==4,"nudges minimum up by 1 after 90ms at redline");
+    af.wanted=3;
+    check(!auto_upshift_decide(au,af,0.9f,30.f,1120,98).nudge,"releases immediately once stock accepts shift");
+    af.engaged=af.wanted=3;
+    check(!auto_upshift_decide(au,af,0.9f,30.f,1200,98).nudge,"respects 350ms post-shift cooldown");
+    af.engaged=af.wanted=4;
+    check(!auto_upshift_decide(au,af,0.9f,50.f,2000,98).nudge,"never nudges past top gear");
+    af.engaged=af.wanted=2;
+    check(!auto_upshift_decide(au,af,0.1f,30.f,2000,98).nudge,"never nudges off-throttle");
+    check(!auto_upshift_decide(au,af,0.9f,0.5f,2000,98).nudge,"never nudges stationary burnout");
+    check(!auto_upshift_decide(au,af,0.9f,30.f,2000,0).nudge,"threshold 0 disables auto upshift");
+    std::cout<<"Manual transmission policy tests passed: forward shift, reverse, reference downshifts, clutch/shift, script bounds, gearless, invalid ratios, NaN, top gear, stock reverse throttle, and auto upshift.\n";
 }
 
 

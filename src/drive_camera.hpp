@@ -7,8 +7,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <locale>
+#include <map>
 #include <optional>
 #include <span>
+#include <sstream>
+#include <string>
 #include <vector>
 
 namespace motorsport::drive {
@@ -110,6 +114,69 @@ struct Lean {
         return now;
     }
 };
+// Per-car saved cockpit seat adjustments (Stage 8). Preserves manual camera
+// selection; never forces first-person on vehicle entry.
+struct SeatAdjust {
+    float right{};        // -0.35..+0.35 m
+    float forward{};      // -0.35..+0.35 m
+    float up{};           // -0.35..+0.35 m
+    float dip{};          // -0.35..+0.35 rad (positive looks down)
+    float fov{68.f};      // 45..110 deg
+    float look_ahead{1.f};// 0..2 scale for corner glance + steering look-ahead
+};
+inline SeatAdjust clamp_seat(SeatAdjust a) noexcept {
+    const auto safe=[](float v,float lo,float hi,float def){return std::isfinite(v)?std::clamp(v,lo,hi):def;};
+    a.right=safe(a.right,-0.35f,0.35f,0.f);
+    a.forward=safe(a.forward,-0.35f,0.35f,0.f);
+    a.up=safe(a.up,-0.35f,0.35f,0.f);
+    a.dip=safe(a.dip,-0.35f,0.35f,0.f);
+    a.fov=safe(a.fov,45.f,110.f,68.f);
+    a.look_ahead=safe(a.look_ahead,0.f,2.f,1.f);
+    return a;
+}
+inline Seat apply_seat_adjust(Seat seat,const SeatAdjust& raw,bool look_back=false) noexcept {
+    const auto a=clamp_seat(raw);
+    seat.right+=a.right;
+    seat.forward+=a.forward;
+    seat.up+=a.up;
+    seat.dip+=a.dip;
+    seat.fov=a.fov;
+    if(look_back)seat.yaw+=3.14159265f;
+    return seat;
+}
+// Steering-assisted look-ahead for cockpit view: glances smoothly into the turn
+// as speed builds, capped at +-12.5 deg (0.22 rad) and scaled by `look_ahead`.
+inline Sway sway_with_steer(Mode mode,const Motion& m,float steer_right,float look_ahead_scale) noexcept {
+    Sway s=sway_for(mode,m);
+    if(mode!=Mode::cockpit||!std::isfinite(steer_right)||!std::isfinite(m.ahead))return s;
+    const float scale=std::isfinite(look_ahead_scale)?std::clamp(look_ahead_scale,0.f,2.f):1.f;
+    const float speed_w=std::clamp((m.ahead-1.5f)/12.f,0.f,1.f);
+    const float steer_yaw=-std::clamp(steer_right,-1.f,1.f)*0.13f*speed_w;
+    s.yaw=std::clamp((s.yaw+steer_yaw)*scale,-0.22f,0.22f);
+    return s;
+}
+using SeatBook=std::map<uint64_t,SeatAdjust>;
+inline std::string write_seat_book(const SeatBook& book) {
+    std::ostringstream out;out.imbue(std::locale::classic());
+    for(const auto& [model,raw]:book){
+        const auto a=clamp_seat(raw);
+        out<<std::hex<<model<<std::dec<<' '<<a.right<<' '<<a.forward<<' '<<a.up<<' '<<a.dip<<' '<<a.fov<<' '<<a.look_ahead<<'\n';
+    }
+    return out.str();
+}
+inline SeatBook read_seat_book(const std::string& text) {
+    SeatBook out;
+    std::istringstream lines(text);
+    for(std::string line;std::getline(lines,line);){
+        std::istringstream in(line);in.imbue(std::locale::classic());
+        uint64_t model{};SeatAdjust a{};
+        if(in>>std::hex>>model>>std::dec>>a.right>>a.forward>>a.up>>a.dip>>a.fov&&model){
+            if(!(in>>a.look_ahead))a.look_ahead=1.f;
+            out[model]=clamp_seat(a);
+        }
+    }
+    return out;
+}
 inline Seat swayed(Seat seat,const Sway& s) noexcept {seat.yaw+=s.yaw;return seat;}
 // `face` is the driver's (face_of), where it was found.
 inline Seat seat_of(Mode mode,const Size& s,const std::optional<vise::Vec3>& face) noexcept {
@@ -128,6 +195,11 @@ inline Seat seat_of(Mode mode,const Size& s,const std::optional<vise::Vec3>& fac
 // camera's heading comes to it. Its "not locked" value, -360, is never one.
 inline int16_t map_heading(float degrees) noexcept {
     return std::isfinite(degrees)?int16_t(std::lround(std::remainder(degrees,360.f))):int16_t(0);
+}
+// ENTITY::GET_ENTITY_ROTATION returns radians in title 1.0.2.1; convert to
+// whole degrees (-180..180) for the minimap lock field (+0x450).
+inline int16_t map_heading_rad(float radians) noexcept {
+    return std::isfinite(radians)?map_heading(radians*57.295779513f):int16_t(0);
 }
 class Camera {
 public:

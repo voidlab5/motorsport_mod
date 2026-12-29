@@ -75,19 +75,64 @@ void turn_map(bool wanted) {
         return;
     }
     const auto car=state.shop_seen_vehicle;
+    if(!state.map_image&&state.shop_image)state.map_image=state.shop_image;
     if(!state.map_image&&state.manual)if(auto* backend=state.manual->ready_backend())
         if(const auto parts=backend->observe_parts(car))state.map_image=parts->image;
     const auto at=map_lock();
     if(!at||!motorsport::TopSpeedBackend::copy(reinterpret_cast<uintptr_t>(at),&held,sizeof(held))||(held!=-360&&held!=state.map_set.value_or(-360)))return;
     vise::NativeCall ask;
     if(!ask.push_handle(car)||!ask.push_i32(2)||state.host.invoke_native(vise::natives::ENTITY::GET_ENTITY_ROTATION,ask)!=VISE_OK||ask.ctx.return_count<2)return;
-    const auto heading=motorsport::drive::map_heading(ask.return_vec3().z);
+    // GET_ENTITY_ROTATION returns radians on title 1.0.2.1; convert to whole degrees (-180..180).
+    const auto heading=motorsport::drive::map_heading_rad(ask.return_vec3().z);
     if(write_heading(at,heading))state.map_set=heading;
+}
+void load_seats() {
+    state.drive_seats_loaded=true;
+    std::ifstream in(state.dir/"seats-v1.txt");
+    std::ostringstream text;text<<in.rdbuf();
+    state.drive_seats=motorsport::drive::read_seat_book(text.str());
+}
+void save_seats(Clock::time_point now,bool force=false) {
+    if(!state.drive_seats_dirty)return;
+    if(!force&&now-state.drive_seats_saved<1s)return;
+    state.drive_seats_saved=now;
+    if(motorsport::diagnostic_io::replace(state.dir/"seats-v1.txt",motorsport::drive::write_seat_book(state.drive_seats)))
+        state.drive_seats_dirty=false;
+}
+void adjust_cockpit_seat(uint64_t model,float seconds) {
+    if(!model||!motorsport::game_in_front())return;
+    const auto held=[](int vk){return (GetAsyncKeyState(vk)&0x8000)!=0;};
+    const float dt=std::clamp(seconds,0.005f,0.05f);
+    const float move=0.25f*dt;     // 0.25 m/s while held
+    const float tilt=0.45f*dt;     // 0.45 rad/s while held
+    const float zoom=28.f*dt;      // 28 deg/s while held
+    if(held(VK_NUMPAD5)){
+        if(state.drive_seats.erase(model)){state.drive_seats_dirty=true;state.hud.say("SEAT RESET",1.4f);}
+        return;
+    }
+    auto cur=state.drive_seats.count(model)?state.drive_seats[model]:motorsport::drive::SeatAdjust{};
+    bool changed=false;
+    if(held(VK_NUMPAD8)){cur.forward+=move;changed=true;}
+    if(held(VK_NUMPAD2)){cur.forward-=move;changed=true;}
+    if(held(VK_NUMPAD6)){cur.right+=move;changed=true;}
+    if(held(VK_NUMPAD4)){cur.right-=move;changed=true;}
+    if(held(VK_NUMPAD9)){cur.up+=move;changed=true;}
+    if(held(VK_NUMPAD3)){cur.up-=move;changed=true;}
+    if(held(VK_NUMPAD7)){cur.dip-=tilt;changed=true;}
+    if(held(VK_NUMPAD1)){cur.dip+=tilt;changed=true;}
+    if(held(VK_ADD)){cur.fov+=zoom;changed=true;}
+    if(held(VK_SUBTRACT)){cur.fov-=zoom;changed=true;}
+    if(changed){
+        state.drive_seats[model]=motorsport::drive::clamp_seat(cur);
+        state.drive_seats_dirty=true;
+    }
 }
 // Every tick, after the shop's.
 void steer_camera(Clock::time_point now) {
     namespace D=motorsport::drive;
     namespace io=motorsport::diagnostic_io;
+    if(!state.drive_seats_loaded)load_seats();
+    save_seats(now);
     const bool enabled=io::present(L"enable-experimental-cameras")&&!io::present(L"top-speed-cancel")&&!io::failed();
     // The shop and the mod's pages have their own camera and keys.
     const bool busy=(state.shop&&state.shop->open())||state.game_shop||state.garage_menu.open();
@@ -100,7 +145,7 @@ void steer_camera(Clock::time_point now) {
     }
     if(motorsport::game_in_front()){
         state.drive_keys.keys((GetAsyncKeyState('C')&0x8000)!=0,(GetAsyncKeyState(VK_DOWN)&0x8000)!=0);
-        state.drive_keys.pad(state.pad.camera);
+        state.drive_keys.pad(state.pad.camera||state.wheel_ui.camera);
     }else state.drive_keys.deaf();
     if(!state.drive_keys.on){
         if(state.drive_camera.showing())state.drive_camera.close(state.host);
@@ -123,8 +168,21 @@ void steer_camera(Clock::time_point now) {
     const float seconds=std::chrono::duration<float>(now-state.drive_moved).count();
     state.drive_moved=now;
     const auto mode=state.drive_keys.mode;
-    const auto sway=state.drive_lean.step(D::sway_for(mode,state.drive_camera.motion(state.host,car,seconds)),seconds);
-    (void)state.drive_camera.frame(state.host,car,D::swayed(D::seat_of(mode,state.drive_size,head),sway));
+    const auto motion=state.drive_camera.motion(state.host,car,seconds);
+    D::Seat seat=D::seat_of(mode,state.drive_size,head);
+    float look_scale=1.f;
+    if(mode==D::Mode::cockpit){
+        adjust_cockpit_seat(state.real_model,seconds);
+        const auto it=state.drive_seats.find(state.real_model);
+        const D::SeatAdjust adj=it!=state.drive_seats.end()?it->second:D::SeatAdjust{};
+        look_scale=adj.look_ahead;
+        vise::NativeCall lb;lb.push_i32(0);lb.push_u32(motorsport::shopui::action_hash("INPUT_LOOK_BEHIND"));
+        const bool look_back=state.host.invoke_native(vise::natives::PAD::IS_CONTROL_PRESSED,lb)==VISE_OK&&lb.ctx.return_count&&lb.return_bool();
+        seat=D::apply_seat_adjust(seat,adj,look_back);
+    }
+    const float steer_right=state.wheel_controls.driving?-state.wheel_controls.steer:0.f;
+    const auto sway=state.drive_lean.step(D::sway_with_steer(mode,motion,steer_right,look_scale),seconds);
+    (void)state.drive_camera.frame(state.host,car,D::swayed(seat,sway));
 }
 void drive_camera_frame(Clock::time_point now) {
     steer_camera(now);

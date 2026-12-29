@@ -400,7 +400,7 @@ void DrivetrainHook::report(bool force) noexcept {
         AcquireSRWLockExclusive(&lock);
         for(;tail<head;++tail)taken.push_back(ring[tail%ring_size]);
         ReleaseSRWLockExclusive(&lock);
-        if(!taken.empty()&&rows_<max_rows){
+        if(io::present(L"enable-trace-logs")&&!taken.empty()&&rows_<max_rows){
             std::ostringstream rows;rows.imbue(std::locale::classic());
             if(!header_)rows<<"tick_ms,model,applied,dt,rpm,throttle,gear,coupling,speed_mps,reflected,inertia,limit_rpm\n";
             for(const auto& s:taken)

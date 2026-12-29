@@ -9,8 +9,9 @@ Install
 
 Keys
   F2 manual/automatic   ; up   ' down   Left Alt clutch
-  F4 tuning shop        N dashboard     Shift+N mph or km/h
+  F4 tuning shop        N dashboard/telemetry   Shift+N mph or km/h
   C driving camera      Down arrow game cameras
+  Numpad 1-9/5/+/-      cockpit seat position, tilt, reset and FOV
   F12 mod or game engine sound
 
 Controller, at the wheel
@@ -21,7 +22,10 @@ Controller, at the wheel
 
 Switches (empty files in plugins\larp-motorsport)
   enable-engine-audio        procedural engine sound, delete to turn off
-  enable-experimental-wheel  create for wheel support (off here)
+  enable-experimental-wheel  create for wheel, pedals, shifter & shift lights (off here)
+  enable-wheel-ffb           create for tyre force feedback (off here)
+  enable-wheel-trueforce     create for G923 TrueForce HID FFB/haptics (off here)
+  enable-trace-logs          create only if you want per-session CSV logs (off here)
 
 Read the README's known gaps and bugs before reporting a bug.
 

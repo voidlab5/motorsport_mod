@@ -19,6 +19,13 @@ struct Title {
 void CentreControl::use(const CentreBook& book,bool file_ok) noexcept {
     try {book_=book;file_ok_=file_ok;}catch(...){book_.clear();file_ok_=false;}
 }
+void CentreControl::set_active_awd(int strength_pct,float front_slip,float rear_slip,float throttle,float speed_mps) noexcept {
+    active_awd_=std::clamp(strength_pct,0,100);
+    slip_front_=std::isfinite(front_slip)?front_slip:0.f;
+    slip_rear_=std::isfinite(rear_slip)?rear_slip:0.f;
+    awd_throttle_=std::isfinite(throttle)?throttle:0.f;
+    awd_speed_=std::isfinite(speed_mps)?speed_mps:0.f;
+}
 void CentreControl::tick(const std::optional<VehicleReading>& driver,TopSpeedBackend* backend,bool change) noexcept {
     try {
         CentreView view{};view.file_ok=file_ok_;shares_.clear();
@@ -42,7 +49,15 @@ void CentreControl::tick(const std::optional<VehicleReading>& driver,TopSpeedBac
                 total+=share;if(wheels->wheel[size_t(i)].front)front+=share;
             }
             shares_=list.str();
-            view.state=change?keeper_.apply(title,*wheels,wanted):CentreState::off;
+            const float own_pct_f=keeper_.holding()?keeper_.own().front:(total>0.f?front/total:0.f);
+            const int own_pct=int(own_pct_f*100.f+0.5f);
+            int target_front=wanted;
+            if(active_awd_>0){
+                const int base=valid_centre(wanted)?wanted:(own_pct>=centre_min&&own_pct<=centre_max?own_pct:centre_default);
+                target_front=active_awd_front(base,slip_front_,slip_rear_,awd_throttle_,awd_speed_,active_awd_);
+            }
+            active_front_=target_front;
+            view.state=change?keeper_.apply(title,*wheels,target_front):CentreState::off;
             if(!change)keeper_.restore(title);
             const auto own=keeper_.holding()?keeper_.own().front:total>0.f?front/total:0.f;
             view.own_front=int(own*100.f+0.5f);
@@ -67,7 +82,7 @@ void CentreControl::report(bool force) noexcept {
         out<<"schema=motorsport.centre.v1\npid="<<GetCurrentProcessId()<<"\ntoken="<<token_<<"\nstate="<<centre_state_name(view_.state)
            <<"\nholding="<<keeper_.holding()<<"\nwrites="<<keeper_.writes()<<"\nsetups="<<book_.size()
            <<"\nmodel="<<std::hex<<view_.model<<std::dec<<"\nparked="<<view_.parked
-           <<"\nwanted_front="<<(at!=book_.end()?at->second:0)<<"\nown_front="<<view_.own_front<<"\nshares="<<shares_<<'\n';
+           <<"\nwanted_front="<<(at!=book_.end()?at->second:0)<<"\nactive_awd="<<active_awd_<<"\nactive_front="<<active_front_<<"\nown_front="<<view_.own_front<<"\nshares="<<shares_<<'\n';
         (void)diagnostic_io::replace(dir_/"centre-status.txt",out.str());
     }catch(...){}
 }

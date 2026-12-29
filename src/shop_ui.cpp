@@ -61,7 +61,11 @@ void ShopUi::see(ShopView view) {
 }
 std::optional<Command> ShopUi::frame(const Tick& t) {
     if(!open_&&!blocking_)return {};
-    const auto held=reader_.read(keys_.down,[this](uint32_t hash){return button(hash);},keys_.any(),t.now);
+    auto held=reader_.read(keys_.down,[this](uint32_t hash){return button(hash);},keys_.any(),t.now);
+    if(t.wheel_action!=Action::none){
+        held.any=true;
+        if(held.action==Action::none){held.action=t.wheel_action;held.pad=true;}
+    }
     if(!open_){
         // The button that closed it must not also act on the game.
         if(held.any&&t.in_front)block();else blocking_=false;

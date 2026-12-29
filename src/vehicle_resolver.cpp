@@ -41,13 +41,16 @@ bool VehicleResolver::native_map_matches() const noexcept {
     }
     return true;
 }
-std::optional<VehicleReading> VehicleResolver::read_driver_vehicle(bool detailed) const noexcept {
+std::optional<VehicleReading> VehicleResolver::read_driver_vehicle(bool detailed, const char** unavailable) const noexcept {
+    // Diagnostic stage only. Missing native data does not establish that the driver left.
+    if(unavailable)*unavailable="player-unavailable";
     vise::NativeCall c;
     if (!invoke(host_,N::PLAYER::PLAYER_PED_ID,c,2)) return {};
     const auto ped=c.return_handle();
     if (!exists(host_,ped)) return {};
 
     c.reset();
+    if(unavailable)*unavailable="vehicle-unavailable";
     c.push_handle(ped);
     c.push_bool(false); // never include last vehicle
     if (!invoke(host_,N::PED::GET_VEHICLE_PED_IS_USING,c,2)) return {};
@@ -56,10 +59,12 @@ std::optional<VehicleReading> VehicleResolver::read_driver_vehicle(bool detailed
 
     c.reset();
     c.push_handle(vehicle);
+    if(unavailable)*unavailable="driver-seat-unconfirmed";
     c.push_i32(-1); // driver seat, documented 3-cell ABI
     if (!invoke(host_,N::VEHICLE::GET_PED_IN_VEHICLE_SEAT,c,2) || c.return_handle()!=ped)
         return {};
 
+    if(unavailable)*unavailable="model-unavailable";
     VehicleReading r{vehicle,0,0,{},{}};
     c.reset();
     c.push_handle(vehicle);
@@ -69,24 +74,33 @@ std::optional<VehicleReading> VehicleResolver::read_driver_vehicle(bool detailed
 
     c.reset();
     c.push_handle(vehicle);
+    if(unavailable)*unavailable="speed-unavailable";
     if (!invoke(host_,N::ENTITY::GET_ENTITY_SPEED,c,1)) return {};
     r.speed_mps=c.return_f32();
 
-    if(!detailed)return std::isfinite(r.speed_mps)&&r.speed_mps>=0.f&&exists(host_,vehicle)?std::optional<VehicleReading>(r):std::nullopt;
+    if(!detailed){
+        if(!std::isfinite(r.speed_mps)||r.speed_mps<0.f||!exists(host_,vehicle))return {};
+        if(unavailable)*unavailable=nullptr;
+        return r;
+    }
 
     c.reset();
     c.push_handle(vehicle);
+    if(unavailable)*unavailable="velocity-unavailable";
     c.push_i32(-1); // root entity velocity, not wheel/bone
     if (!invoke(host_,N::ENTITY::GET_ENTITY_VELOCITY,c,2)) return {};
     r.velocity=c.return_vec3();
 
     c.reset();
     c.push_handle(vehicle);
+    if(unavailable)*unavailable="forward-unavailable";
     if (!invoke(host_,N::ENTITY::GET_ENTITY_FORWARD_VECTOR,c,2)) return {};
     r.forward=c.return_vec3();
 
+    if(unavailable)*unavailable="invalid-vehicle-reading";
     if (!std::isfinite(r.speed_mps) || r.speed_mps<0.0f ||
         !finite(r.velocity) || !finite(r.forward) || !exists(host_,vehicle)) return {};
+    if(unavailable)*unavailable=nullptr;
     return r;
 }
 }

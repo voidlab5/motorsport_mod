@@ -325,7 +325,7 @@ void EngineHook::drain() noexcept {
             if(s.model!=curve_model_)continue;
             if(const float off=curve_error(curve_,figures_,s);off>=0.f){++checked_;worst_=std::max(worst_,off);}
         }
-        if(record_&&!taken.empty()&&rows_<max_rows){
+        if(io::present(L"enable-trace-logs")&&record_&&!taken.empty()&&rows_<max_rows){
             std::ostringstream rows;rows.imbue(std::locale::classic());
             if(!header_)rows<<engine_trace_header();
             for(const auto& s:taken)engine_trace_row(rows,s);

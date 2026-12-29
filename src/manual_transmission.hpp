@@ -20,6 +20,9 @@ struct WheelGears {
     int lever{};          // 0 neutral, -1 reverse, 1 to 6
     bool has_clutch{};    // a clutch pedal, which the lever then needs
     float clutch{};       // 0 released to 1 floored
+    float gas{};          // physical accelerator pedal travel, 0 to 1
+    float two_step_rpm{}; // optional two-step launch limiter RPM (0 = disabled)
+    int auto_upshift_pct{98}; // crisp auto-mode redline upshift % (0 = disabled)
     bool up{},down{};     // a paddle pressed since the last call
 };
 class ManualTransmission {
@@ -51,6 +54,9 @@ public:
     // Marker-scoped, bounded passive telemetry; false resets the one-shot.
     bool clutch_probe_demand(bool requested) noexcept;
     [[nodiscard]] ManualHud hud() const noexcept {return hud_;}
+    // Live physics-thread state, updated every step without the 250ms HUD throttle.
+    [[nodiscard]] bool in_reverse() const noexcept;
+    [[nodiscard]] bool in_neutral() const noexcept;
     // The key that works the clutch now, else 0.
     [[nodiscard]] int clutch_key() const noexcept {return key_clutch_&&hud_.active?clutch_vk_:0;}
     // The native backend once the title image is verified, else null. The
@@ -91,7 +97,7 @@ private:
     uint64_t pedal_deadline_{},clutch_presses_{};
     float road_pedal_{};
     bool key_clutch_{},key_down_{},pad_clutch_{};
-    float pad_gas_{};
+    float pad_gas_{},wheel_gas_{};
     // Stalling (stall.hpp): the physics step is read, the game engine is switched here.
     void stall_frame(uint64_t now) noexcept;
     void start_engine() noexcept;

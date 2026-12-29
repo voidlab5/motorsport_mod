@@ -278,15 +278,33 @@ void shop_frame(Clock::time_point now) {
         const bool key=in_front&&motorsport::setup_key_down();
         const bool pressed=key&&!state.shop_key_down;
         state.shop_key_down=key;
+        const bool wheel_open=std::exchange(state.wheel_open_shop,false);
         const bool chord=in_front&&state.shop->chord();
         // The pad's way in only opens: inside, the right stick has its own job.
-        if(pressed||(chord&&!state.shop->open())){
+        if(pressed||wheel_open||(chord&&!state.shop->open())){
             if(state.shop->open())state.shop->close();
             else if(standing&&!state.garage_menu.open()){(void)state.shop->start();state.last_sample={};state.last_demand={};}
         }
     }
     state.shop->stage(state.game_shop,state.shop_layer);
-    const auto command=state.shop->frame({ms,in_front,standing,state.shop_seen_vehicle});
+    motorsport::shopui::Action wheel_action=motorsport::shopui::Action::none;
+    switch(state.wheel_ui.shop_action){
+        case 1: wheel_action=motorsport::shopui::Action::back;break;
+        case 2: wheel_action=motorsport::shopui::Action::up;break;
+        case 3: wheel_action=motorsport::shopui::Action::down;break;
+        case 4: wheel_action=motorsport::shopui::Action::left;break;
+        case 5: wheel_action=motorsport::shopui::Action::right;break;
+        case 6: wheel_action=motorsport::shopui::Action::select;break;
+        case 7: wheel_action=motorsport::shopui::Action::remove;break;
+        case 8: wheel_action=motorsport::shopui::Action::extra;break;
+        case 9: wheel_action=motorsport::shopui::Action::tab_left;break;
+        case 10: wheel_action=motorsport::shopui::Action::tab_right;break;
+        case 11: wheel_action=motorsport::shopui::Action::page_left;break;
+        case 12: wheel_action=motorsport::shopui::Action::page_right;break;
+        case 13: wheel_action=motorsport::shopui::Action::camera;break;
+        default: break;
+    }
+    const auto command=state.shop->frame({ms,in_front,standing,state.shop_seen_vehicle,wheel_action});
     // Leaving ours leaves the title's: asked a few frames running, after our
     // own keys are let go.
     if(state.shop->left()&&state.game_shop)state.exit_frames=12;
@@ -307,6 +325,7 @@ void report_shop_ui(Clock::time_point now) {
         "\ndrive_camera="+(state.drive_keys.on?std::string(motorsport::drive::mode_name(state.drive_keys.mode)):std::string("off"))+
         " showing="+std::to_string(state.drive_camera.showing())+" head="+(state.drive_head?std::to_string(state.drive_head->x)+","+std::to_string(state.drive_head->y)+","+std::to_string(state.drive_head->z):std::string("none"))+
         " turn="+std::to_string(state.drive_camera.turn().x)+" "+std::to_string(state.drive_camera.turn().z)+
+        " map_deg="+(state.map_set?std::to_string(*state.map_set):std::string("none"))+
         "\ncard="+(state.shop_card?std::to_string((*state.shop_card)[0])+" "+std::to_string((*state.shop_card)[1]):std::string())+
         "\ndiscounts="+std::to_string(state.shop_discounts.size())+"\nworn="+std::to_string(state.shop_worn.size())+"\non="+std::to_string(state.shop_on)+"\nparts="+std::to_string(state.shop_parts?state.shop_parts->size():0)+
         "\nkit="+std::to_string(state.shop_parts_kit)+"\nmessage="+state.shop_message+"\n"+state.shop->status();

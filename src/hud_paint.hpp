@@ -27,6 +27,7 @@ public:
         switch(v_.layout){
         case Mode::full: full();break;
         case Mode::minimal: minimal();break;
+        case Mode::telemetry: telemetry();break;
         default: messages(to_.right(1880.f),1040.f);break;
         }
     }
@@ -129,7 +130,12 @@ private:
     static ui::Colour tyre_colour(float worn) noexcept {
         return worn<0.5f?shade::mix(shade::lagoon,shade::tangerine,worn*2.f):shade::mix(shade::tangerine,shade::red,(worn-0.5f)*2.f);
     }
-    // Four tyres as seen from above: colour for wear, the letters for the grade.
+    static const char* surface_tag(uint8_t s) noexcept {
+        static constexpr const char* tags[]{"","ASPHALT","KERB","GRAVEL","DIRT","GRASS","SAND","SNOW"};
+        return s<std::size(tags)?tags[s]:"";
+    }
+    // Four tyres as seen from above: colour for wear, thermal rim when hot,
+    // letters for the grade, and active road surface tag underneath.
     void tyres(float x,float y) {
         // The body with its corners off, and the two windows.
         const ui::Colour body=shade::alpha(shade::cream,44);
@@ -141,12 +147,22 @@ private:
             const float tx=x+((i&1)?19.f:-19.f),ty=y+(i<2?-21.f:21.f);
             ui::Colour c=tyre_colour(std::clamp(tyre.worn,0.f,1.f));
             if(tyre.burst)c=blink(4.f)?shade::red:shade::alpha(shade::red,60);
-            to_.rect({tx-8.f,ty-15.f,16.f,30.f},shade::alpha(shade::ink,230));
+            // Highlight tyre casing outline when native thermal spike (+0xBD8) is elevated.
+            ui::Colour casing=shade::alpha(shade::ink,230);
+            if(tyre.temp>=105.f)casing=shade::coral;
+            else if(tyre.temp>=55.f)casing=shade::tangerine;
+            to_.rect({tx-8.f,ty-15.f,16.f,30.f},casing);
+            if(tyre.temp>=55.f)to_.rect({tx-7.f,ty-14.f,14.f,28.f},shade::alpha(shade::ink,230));
             // What is left of it, from the foot up.
             const float left=26.f*(1.f-std::clamp(tyre.worn,0.f,0.85f));
             to_.rect({tx-6.f,ty-13.f,12.f,26.f},shade::alpha(c,55));
             to_.rect({tx-6.f,ty+13.f-left,12.f,left},c);
             if(*grade_code(tyre.grade))words(grade_code(tyre.grade),tx+((i&1)?24.f:-24.f),ty,11.f,shade::alpha(shade::cream,210));
+        }
+        if(const char* tag=surface_tag(v_.car.road_surface);*tag){
+            const ui::Colour sc=v_.car.road_surface==1?shade::alpha(shade::cream,150):
+                v_.car.road_surface==2?shade::coral:shade::tangerine;
+            words(tag,x,y+44.f,10.f,sc,ui::Align::centre,ui::Face::condensed);
         }
     }
     void chip(float x,float y,const std::string& text,ui::Colour c,bool lit) {
@@ -183,12 +199,24 @@ private:
     void records(float right,float y) {
         std::string line="ODO "+distance(v_.odometer_km,v_.metric,0)+"    TRIP "+distance(v_.trip_km,v_.metric,1);
         words(line,right,y,12.f,shade::alpha(shade::cream,190),ui::Align::right,ui::Face::condensed);
-        char text[64]{};
+        char text[96]{};
         const char* run=v_.metric?"0-100":"0-60";
         const float shown=v_.launch>=0.f?v_.launch:v_.best;
         if(shown>=0.f)std::snprintf(text,sizeof(text),"%s  %.2f S    TOP %d",run,double(shown),int(v_.top+0.5f));
         else std::snprintf(text,sizeof(text),"TOP %d",int(v_.top+0.5f));
         words(text,right,y+22.f,13.f,v_.launching?shade::coral:v_.launch>=0.f?shade::lime:shade::alpha(shade::cream,215),ui::Align::right,ui::Face::condensed);
+        if(v_.brake_dist_m>=0.f){
+            const float d=v_.metric?v_.brake_dist_m:v_.brake_dist_m*3.28084f;
+            std::snprintf(text,sizeof(text),"%s  %.1f %s (%.2f S)",v_.metric?"100-0":"60-0",double(d),v_.metric?"M":"FT",double(v_.brake_s));
+            words(text,right,y-20.f,12.f,shade::lagoon,ui::Align::right,ui::Face::condensed);
+        }else if(v_.quarter_s>=0.f){
+            const float trap=v_.quarter_trap*(v_.metric?kmh_per_mps:mph_per_mps);
+            std::snprintf(text,sizeof(text),"1/4 MI  %.2f S @ %d",double(v_.quarter_s),int(trap+0.5f));
+            words(text,right,y-20.f,12.f,shade::lime,ui::Align::right,ui::Face::condensed);
+        }else if(v_.rolling_s>=0.f){
+            std::snprintf(text,sizeof(text),"%s  %.2f S",v_.metric?"100-200":"60-100",double(v_.rolling_s));
+            words(text,right,y-20.f,12.f,shade::tangerine,ui::Align::right,ui::Face::condensed);
+        }
     }
     void full() {
         const float cx=to_.right(1920.f-236.f),cy=1080.f-190.f;
@@ -253,6 +281,87 @@ private:
         if(worn)tyres(cx-208.f,cy-6.f);
         lamps(cx-(worn?254.f:150.f),cy-6.f,true);
         messages(cx+46.f,top);
+    }
+    // Stage 12: Live Telemetry Page (FL/FR/RL/RR corners, inputs, fluids, traps).
+    // Drawn on a solid dark card with single-pass text to stay well under the
+    // title's sprite-list budget (<350 quads total).
+    void telemetry() {
+        const float w=480.f,h=356.f;
+        const float x0=to_.right(1920.f-w-28.f),y0=1080.f-h-28.f;
+        to_.rect({x0,y0,w,h},shade::alpha(shade::ink,232));
+        to_.rect({x0,y0,w,3.f},shade::lagoon);
+        const auto label=[&](const std::string& text,float x,float y,float cap,ui::Colour c,ui::Align align=ui::Align::left){
+            const ui::TextStyle style{ui::Face::condensed,cap,0.35f};
+            to_.text(text,x,y-cap*0.5f,style,c,align);
+        };
+        const auto& car=v_.car;
+        char buf[128]{};
+        const char* surf=surface_tag(car.road_surface);
+        std::snprintf(buf,sizeof(buf),"TELEM  %d %s  G:%c  %d/%d  %s",
+            v_.speed,v_.metric?"KM/H":"MPH",v_.gear?char(std::toupper(static_cast<unsigned char>(v_.gear))):'-',
+            int(v_.rpm+0.5f),int(v_.redline+0.5f),*surf?surf:"");
+        label(buf,x0+14.f,y0+20.f,13.f,shade::cream);
+
+        // 4 corners in canonical [FL, FR, RL, RR] order.
+        static constexpr const char* corner_names[4]{"FL","FR","RL","RR"};
+        for(int i=0;i<4;++i){
+            const auto& t=car.tyres[size_t(i)];
+            const float cx=x0+14.f+float(i&1)*232.f;
+            const float cy=y0+42.f+float(i>>1)*82.f;
+            to_.rect({cx,cy,220.f,74.f},shade::alpha(shade::cream,16));
+            ui::Colour bar_c=tyre_colour(std::clamp(t.worn,0.f,1.f));
+            if(t.burst)bar_c=shade::red;
+            else if(t.temp>=105.f)bar_c=shade::coral;
+            else if(t.temp>=55.f)bar_c=shade::tangerine;
+            to_.rect({cx,cy,4.f,74.f},bar_c);
+            const char* csurf=surface_tag(t.surface);
+            std::snprintf(buf,sizeof(buf),"%s %s W:%d%%",corner_names[i],*csurf?csurf:"-",int(std::clamp(t.worn,0.f,1.f)*100.f+0.5f));
+            label(buf,cx+12.f,cy+15.f,12.f,shade::cream);
+            std::snprintf(buf,sizeof(buf),"%dN  H:%s",int(std::max(t.load,0.f)+0.5f),t.temp>=0.f?std::to_string(int(t.temp+0.5f)).c_str():"-");
+            label(buf,cx+12.f,cy+37.f,11.f,t.temp>=105.f?shade::coral:t.temp>=55.f?shade::tangerine:shade::alpha(shade::cream,210));
+            std::snprintf(buf,sizeof(buf),"S %+.2f / %+.2f",double(t.slip_lat),double(t.slip_long));
+            label(buf,cx+12.f,cy+58.f,11.f,shade::alpha(shade::lagoon,220));
+        }
+
+        // Inputs, steering, and G-forces.
+        const float iy=y0+214.f;
+        const auto bar_row=[&](float bx,float by,const char* lbl,float share,ui::Colour c){
+            label(lbl,bx,by+7.f,11.f,shade::alpha(shade::cream,190));
+            to_.rect({bx+34.f,by+2.f,98.f,10.f},shade::alpha(shade::cream,32));
+            to_.rect({bx+34.f,by+2.f,98.f*std::clamp(share,0.f,1.f),10.f},c);
+        };
+        bar_row(x0+14.f,iy,"THR",car.throttle,shade::lime);
+        bar_row(x0+164.f,iy,"BRK",car.brake,shade::coral);
+        bar_row(x0+314.f,iy,"CLT",car.clutch,shade::violet);
+
+        std::snprintf(buf,sizeof(buf),"STR %+.0f  LAT %+.2fG  LON %+.2fG",
+            double(car.steer_deg),double(v_.across),double(v_.along));
+        label(buf,x0+14.f,iy+32.f,12.f,shade::alpha(shade::cream,220));
+
+        // Real fuel tank, engine health, manual/auto.
+        std::snprintf(buf,sizeof(buf),"FUEL %.1f/%.1fL  ENG %d%%  %s",
+            double(car.fuel),double(car.tank),int(std::clamp(car.engine_health,0.f,1.f)*100.f+0.5f),
+            car.manual?"MAN":"AUTO");
+        label(buf,x0+14.f,iy+56.f,12.f,low_fuel()?shade::coral:shade::alpha(shade::cream,215));
+
+        // Performance traps summary.
+        const char* sprint_lbl=v_.metric?"0-100":"0-60";
+        const float sprint_val=v_.launch>=0.f?v_.launch:v_.best;
+        std::string perf_line=std::string(sprint_lbl)+" "+(sprint_val>=0.f?std::to_string(sprint_val).substr(0,4)+"s":"--");
+        if(v_.quarter_s>=0.f){
+            char q[48]{};std::snprintf(q,sizeof(q),"  1/4 %.2fs@%d",double(v_.quarter_s),int(v_.quarter_trap*(v_.metric?kmh_per_mps:mph_per_mps)+0.5f));
+            perf_line+=q;
+        }
+        if(v_.brake_dist_m>=0.f){
+            char b[48]{};std::snprintf(b,sizeof(b),"  %s %.1f%s",v_.metric?"100-0":"60-0",double(v_.metric?v_.brake_dist_m:v_.brake_dist_m*3.28084f),v_.metric?"m":"ft");
+            perf_line+=b;
+        }
+        label(perf_line,x0+14.f,iy+82.f,12.f,shade::lime);
+
+        // Trip & odometer footer.
+        std::string odo="ODO "+distance(v_.odometer_km,v_.metric,0)+"  TRIP "+distance(v_.trip_km,v_.metric,1)+"  TOP "+std::to_string(int(v_.top+0.5f));
+        label(odo,x0+14.f,iy+108.f,11.f,shade::alpha(shade::cream,175));
+        messages(x0+w,y0-14.f);
     }
     const View& v_;
     ui::Canvas& to_;
