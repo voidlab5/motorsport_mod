@@ -29,6 +29,7 @@
 #include "hud_paint.hpp"
 #include "drive_camera.hpp"
 #include "wheel_device.hpp"
+#include "pad_drive.hpp"
 #include <charconv>
 #include <sstream>
 #include <windows.h>
@@ -63,6 +64,12 @@ struct State {
     bool hud_on{},hud_shown{},hud_loaded{},hud_away{};
     // The shop asked for the manual gearbox on or off.
     bool manual_asked{};
+    // The controller (pad_plugin.inc): what it asks for this tick, and the
+    // gearbox command not yet taken.
+    motorsport::pad::Reader pad_reader;
+    motorsport::pad::Commands pad;
+    unsigned pad_keys{};
+    bool pad_on{};
     // The wheel (wheel_plugin.inc): the device, who it belongs to now, and what
     // it asked of the car last.
     std::optional<motorsport::wheel::Device> wheel;
@@ -1030,6 +1037,7 @@ void see_car(const std::optional<motorsport::VehicleReading>& driver,bool foregr
     (void)state.garage_menu.update(motorsport::MenuKey::none,foreground,shown,view);
 }
 #include "shop_plugin.inc"
+#include "pad_plugin.inc"
 #include "drive_camera_plugin.inc"
 #include "hud_plugin.inc"
 #include "wheel_plugin.inc"
@@ -1057,17 +1065,19 @@ void VISE_CALL on_tick(void*,double tick_seconds) {
         namespace io=motorsport::diagnostic_io;
         using motorsport::MenuKey;using motorsport::System;
         wheel_frame(Clock::now());
+        pad_frame(Clock::now());
         if(state.manual)state.manual->frame();
         graph_mouse();
         const auto now=Clock::now();
         shop_frame(now);
         drive_camera_frame(now);
         hud_frame(now);
-        if(state.last_sample!=Clock::time_point{}&&now-state.last_sample<100ms)return;
+        if(state.last_sample!=Clock::time_point{}&&now-state.last_sample<100ms&&!state.pad_keys)return;
         state.last_sample=now;
         auto input=state.overlay?motorsport::poll_menu_input():motorsport::MenuInput{};
         // The new menu's switch counts as the gearbox's own key.
         if(std::exchange(state.manual_asked,false))input.manual_keys|=1u;
+        input.manual_keys|=std::exchange(state.pad_keys,0u);
         motorsport::set_menu_clutch_key(state.manual?state.manual->clutch_key():0);
         const bool enabled=io::present(L"enable-diagnostics")&&!io::failed();
         watch_garage();
@@ -1105,7 +1115,7 @@ void VISE_CALL on_tick(void*,double tick_seconds) {
         // without its marker, the key opens the pages below as before.
         state.shop_on=enabled&&systems&&state.manual&&io::present(L"enable-experimental-shop-ui")&&!io::present(L"top-speed-cancel");
         if(state.shop_on&&!state.shop)state.shop.emplace(state.host,motorsport::shopui::ShopUi::Keys{
-            [](int vk){return (GetAsyncKeyState(vk)&0x8000)!=0;},any_key_down},&state.stage);
+            [](int vk){return (GetAsyncKeyState(vk)&0x8000)!=0;},key_or_mouse_down},&state.stage);
         // Off: hooks out and the picture given back, so that the mod can be swapped.
         if(!state.shop_on&&state.shop){state.shop->shutdown();state.shop.reset();motorsport::set_shop_open(false);}
         const bool shop_open=state.shop&&state.shop->open();
@@ -1199,7 +1209,7 @@ void VISE_CALL on_tick(void*,double tick_seconds) {
         // A chosen look is put back on its car, and a part only looked at taken off.
         const bool look_demand=state.auto_on&&(state.preview||state.put_back||state.bought||
             std::any_of(state.garage.begin(),state.garage.end(),[](const auto& car){return !car.second.looks.empty();}));
-        const bool demand=state.shop_on||state.hud_on||look_demand||state.shop_test||tune_demand||manual_demand||probe_demand||engine_demand||diff_demand||tyre_demand||brake_demand||suspension_demand||drivetrain_demand||weight_demand||aero_demand||centre_demand||setup_page||parts_demand||native_demand||nitrous_demand||aids_demand;
+        const bool demand=state.shop_on||state.hud_on||state.pad_on||look_demand||state.shop_test||tune_demand||manual_demand||probe_demand||engine_demand||diff_demand||tyre_demand||brake_demand||suspension_demand||drivetrain_demand||weight_demand||aero_demand||centre_demand||setup_page||parts_demand||native_demand||nitrous_demand||aids_demand;
         const auto gear_input=[&input,page_key]{
             if(!state.manual)return;
             const auto change=state.gears.update(page_key,input.foreground,input.render_fresh,gear_view());
@@ -1383,7 +1393,7 @@ void VISE_CALL on_tick(void*,double tick_seconds) {
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host,vise_plugin_info_v1* info) {
     const vise::Host api(host);
     if (const auto status=api.check(); status!=VISE_OK) return status;
-    if (const auto status=vise::fill_info(info,"larp-motorsport","0.37.1","Motorsport reference-style manual gearbox, clutch, revs, and a garage with tuning parts and settings sheets");
+    if (const auto status=vise::fill_info(info,"larp-motorsport","0.38.0","Motorsport reference-style manual gearbox, clutch, revs, and a garage with tuning parts and settings sheets");
         status!=VISE_OK) return status;
     try {
         const auto path=motorsport::plugin_install_path(own_path());

@@ -27,7 +27,7 @@ inline const char* mode_name(Mode m) noexcept {
 struct Selector {
     bool on{};
     Mode mode{Mode::chase};
-    bool cycle_was{},game_was{};
+    bool cycle_was{},game_was{},pad_was{};
     void keys(bool cycle,bool game) noexcept {
         if(game&&!game_was)on=false;
         else if(cycle&&!cycle_was){
@@ -36,8 +36,17 @@ struct Selector {
         }
         cycle_was=cycle;game_was=game;
     }
+    // The pad's one button: through ours and back to the title's.
+    void pad(bool down) noexcept {
+        if(down&&!pad_was){
+            if(!on){on=true;mode=Mode::chase;}
+            else if(mode==Mode::bumper)on=false;
+            else mode=Mode(int(mode)+1);
+        }
+        pad_was=down;
+    }
     // While the keys are not ours to read, one held is not a press afterwards.
-    void deaf() noexcept {cycle_was=game_was=true;}
+    void deaf() noexcept {cycle_was=game_was=pad_was=true;}
 };
 // The car's size about its own origin: right, forward and up, in metres.
 struct Size {float min_x{},min_y{},min_z{},max_x{},max_y{},max_z{};};

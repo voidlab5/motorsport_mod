@@ -98,9 +98,10 @@ void steer_camera(Clock::time_point now) {
         if(!driving)state.drive_head_car={};
         return;
     }
-    if(motorsport::game_in_front())
+    if(motorsport::game_in_front()){
         state.drive_keys.keys((GetAsyncKeyState('C')&0x8000)!=0,(GetAsyncKeyState(VK_DOWN)&0x8000)!=0);
-    else state.drive_keys.deaf();
+        state.drive_keys.pad(state.pad.camera);
+    }else state.drive_keys.deaf();
     if(!state.drive_keys.on){
         if(state.drive_camera.showing())state.drive_camera.close(state.host);
         return;

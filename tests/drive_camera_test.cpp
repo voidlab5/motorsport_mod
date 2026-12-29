@@ -15,6 +15,15 @@ static void keys() {
     s.keys(false,false);s.keys(true,false);s.keys(false,true);require(!s.on,"arrow down gives the title's back");
     s.keys(false,false);s.keys(true,false);require(s.on&&s.mode==Mode::cockpit,"and C brings back the last one");
     s.keys(false,false);s.deaf();s.keys(true,true);require(s.on&&s.mode==Mode::cockpit,"a key held in a menu is not a press after it");
+    Selector p;
+    p.pad(true);require(p.on&&p.mode==Mode::chase,"the pad's button turns ours on");
+    p.pad(true);require(p.mode==Mode::chase,"held is one press");
+    for(int i=0;i<3;++i){p.pad(false);p.pad(true);}
+    require(p.on&&p.mode==Mode::bumper,"through all four");
+    p.pad(false);p.pad(true);require(!p.on,"then the title's cameras");
+    p.pad(true);require(!p.on,"and stays there while held");
+    p.pad(false);p.pad(true);require(p.on&&p.mode==Mode::chase,"round again");
+    p.pad(false);p.deaf();p.pad(true);require(p.mode==Mode::chase,"held in a menu is not a press");
 }
 static void seats() {
     const Size car{-0.95f,-2.3f,-0.6f,0.95f,2.3f,0.8f};

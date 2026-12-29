@@ -278,7 +278,9 @@ void shop_frame(Clock::time_point now) {
         const bool key=in_front&&motorsport::setup_key_down();
         const bool pressed=key&&!state.shop_key_down;
         state.shop_key_down=key;
-        if((pressed||(in_front&&state.shop->chord()))){
+        const bool chord=in_front&&state.shop->chord();
+        // The pad's way in only opens: inside, the right stick has its own job.
+        if(pressed||(chord&&!state.shop->open())){
             if(state.shop->open())state.shop->close();
             else if(standing&&!state.garage_menu.open()){(void)state.shop->start();state.last_sample={};state.last_demand={};}
         }

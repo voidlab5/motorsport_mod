@@ -44,6 +44,7 @@ The dashboard.
 **Driving**
 - Dashboard with revs, speed, gear, shift lights, tyres, fuel, nitrous and boost, g meter, odometer and 0 to 100 timer
 - Chase, cockpit, bonnet and bumper cameras
+- [Controller buttons](#driving-with-a-controller) for the gearbox, cameras, dashboard and shop
 - [Procedural engine sound](docs/ENGINE_AUDIO.md): 32 engines made live, no recordings
 - [Wheel, pedals and H-shifter](docs/WHEEL.md), with force feedback and TrueForce
 
@@ -67,7 +68,7 @@ Reports from the three untried ones are very welcome.
 ## Install
 
 1. Install VISE and check that the game starts with it.
-2. Download [the release zip](releases/motorsport-mod-v0.37.1.zip).
+2. Download [the release zip](releases/motorsport-mod-v0.38.0.zip). What changed is in the [changelog](CHANGELOG.md).
 3. Extract it into the folder that holds your launcher's game program and VISE. For LARP that is `bin`, where `larp.exe` is.
 
 You should end up with `plugins\larp-motorsport.asi`, `plugins\larp-motorsport\` and `scripts\motorsport\`. Sit in a parked car and press **F4**.
@@ -92,6 +93,27 @@ To remove it, delete those three.
 | **F12** | Mod engine sound / game engine sound |
 | **G** with **W** held fully | Nitrous (the game's own control) |
 
+### Driving with a controller
+
+At the wheel. "Right stick" means the stick pushed in until it clicks:
+
+| Pad | Does |
+|---|---|
+| **B** | Shift up (manual) |
+| **X** | Shift down (manual). From 1st at a stop: reverse |
+| **LB** (hold) | Clutch (manual) |
+| **Right stick** (hold) + **D-pad up** | Manual / automatic |
+| **Right stick** (hold) + **D-pad right** | Driving camera: chase, cockpit, bonnet, bumper, then the game's own |
+| **Right stick** (hold) + **D-pad left** | Dashboard: full, small, off |
+| **Right stick** (hold) + **D-pad down** | mph / km/h |
+| **Right stick** (hold) + **View** | Tuning shop, in a parked car |
+
+On a PlayStation pad, B is Circle, X is Square, LB is L1 and View is Create.
+
+While manual is on, the game's own actions on B, X and LB (headlights, melee, aiming and holster) are off. RB is never taken. Someone using the keyboard keeps everything: the pad counts only once it is used with no key or mouse button down.
+
+### Changing keys
+
 Some keys can be changed with a one-line text file in `plugins\larp-motorsport\`:
 
 | File | Takes |
@@ -102,13 +124,13 @@ Some keys can be changed with a one-line text file in `plugins\larp-motorsport\`
 | `clutch-key.txt` | a letter, a digit, `lshift`, `rshift`, `lctrl`, `rctrl` or `ralt` |
 | `hud-key.txt` (dashboard) | a letter or a digit |
 
-`;` and `'` are fixed. Keep your launcher's own menu key off F2, F4 and F12.
+`;` and `'` are fixed, and so are the controller's buttons. Keep your launcher's own menu key off F2, F4 and F12.
 
 ### In the tuning shop
 
 | Keyboard | Pad | Does |
 |---|---|---|
-| **F4** | **LB + RB + View** | Open or close |
+| **F4** | **Right stick button** (hold) + **View** | Open (**F4** also closes) |
 | Arrows | D-pad | Move; change a setting |
 | **Enter** | A | Open, buy, fit |
 | **Backspace** or **Esc** | B | Back, leave |
@@ -145,6 +167,7 @@ Each feature has a switch: an **empty file** in `plugins\larp-motorsport\`. Dele
 | `enable-experimental-clutch`, `-ref-launch`, `-shift-timing` | Clutch, gentle automatic pull-away, quicker upshifts |
 | `enable-experimental-shop-ui`, `-gtauto`, `-money` | Tuning shop; paint and body parts; parts cost money |
 | `enable-experimental-hud`, `-cameras` | Dashboard; driving cameras |
+| `enable-experimental-pad` | The controller's driving buttons |
 | `enable-experimental-engine`, `-drivetrain`, `-weight`, `-native-parts`, `-figures` | Engine, drivetrain and weight parts; matching visual parts; performance points |
 | `enable-experimental-differential`, `-centre`, `-suspension`, `-alignment`, `-brakes`, `-tyres`, `-aero`, `-aids` | The matching setup pages |
 | `enable-experimental-wheel` | Wheel, pedals and shifter. **Off in the release** |
@@ -165,6 +188,7 @@ If you build the mod yourself, copy everything in `data/` there. Without the tab
 ## Known gaps and bugs
 
 **Not tried**
+- Controller support with anything but a DualSense. Shifting with B and X is not confirmed either.
 - Official LARP, LarpMoreBetter and Vodka Continued.
 - Wheel: only steering has been checked, on a parked car. Pedals, shifter, buttons, force feedback and TrueForce have never been used by hand. The shifter stops at 6th.
 - Driven little or not at all: flywheel, clutch and shaft parts, downforce, centre differential, stability management, tyre wear and fuel use under load, suspension kits, toe and steering angle.

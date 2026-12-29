@@ -43,6 +43,9 @@ public:
     void frame() noexcept;
     // Per script tick from the wheel, before frame().
     void wheel(const WheelGears&) noexcept;
+    // Per script tick from the controller, before frame(): its clutch button
+    // and how far its accelerator is down.
+    void pad(bool clutch,float gas) noexcept {pad_clutch_=clutch;pad_gas_=gas;}
     void shutdown() noexcept;
     [[nodiscard]] bool wants_tick() const noexcept {return armed_||hud_.active;}
     // Marker-scoped, bounded passive telemetry; false resets the one-shot.
@@ -87,7 +90,8 @@ private:
     uint64_t traffic_frames_{};
     uint64_t pedal_deadline_{},clutch_presses_{};
     float road_pedal_{};
-    bool key_clutch_{},key_down_{};
+    bool key_clutch_{},key_down_{},pad_clutch_{};
+    float pad_gas_{};
     // Stalling (stall.hpp): the physics step is read, the game engine is switched here.
     void stall_frame(uint64_t now) noexcept;
     void start_engine() noexcept;

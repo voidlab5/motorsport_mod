@@ -41,11 +41,12 @@ void ShopUi::measure() noexcept {
     width_=std::max(1080.f*float(w[0])/float(h[0]),1728.f);scale_=float(h[0])/1080.f;
 }
 bool ShopUi::chord() noexcept {
-    const auto either=[this](Action a){
-        for(const auto& b:bindings)if(b.action==a)for(const uint32_t hash:b.pad)if(button(hash))return true;
-        return false;
-    };
-    const bool down=(button(view_button[0])||button(view_button[1]))&&either(Action::tab_left)&&either(Action::tab_right);
+    const bool stick=button(stick_held[0])||button(stick_held[1]);
+    if(stick)for(const uint32_t action:chord_blocked){
+        vise::NativeCall c;c.push_i32(0);c.push_u32(action);c.push_bool(false);
+        (void)host_.invoke_native(vise::natives::PAD::DISABLE_CONTROL_ACTION,c);
+    }
+    const bool down=stick&&(button(view_button[0])||button(view_button[1]));
     const bool fresh=down&&!chord_down_;
     chord_down_=down;
     return fresh;

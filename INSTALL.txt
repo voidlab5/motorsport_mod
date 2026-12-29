@@ -13,6 +13,12 @@ Keys
   C driving camera      Down arrow game cameras
   F12 mod or game engine sound
 
+Controller, at the wheel
+  B up   X down   LB clutch   (manual gearbox)
+  Hold the right stick in, then: D-pad up manual/automatic,
+  right driving camera, left dashboard, down mph or km/h,
+  View tuning shop.
+
 Switches (empty files in plugins\larp-motorsport)
   enable-engine-audio        procedural engine sound, delete to turn off
   enable-experimental-wheel  create for wheel support (off here)

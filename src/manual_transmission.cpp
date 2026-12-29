@@ -795,7 +795,7 @@ void ManualTransmission::frame() noexcept {
     // The clutch key is read here so that holding it has no lag.
     if(key_clutch_&&hud_.active){
         DWORD owner=0;GetWindowThreadProcessId(GetForegroundWindow(),&owner);
-        const bool down=owner==GetCurrentProcessId()&&(GetAsyncKeyState(clutch_vk_)&0x8000)!=0;
+        const bool down=pad_clutch_||(owner==GetCurrentProcessId()&&(GetAsyncKeyState(clutch_vk_)&0x8000)!=0);
         if(down&&!key_down_)++clutch_presses_;
         key_down_=down;pedal.set(down?pedal_floored:0.f,now);
         if(down)pedal_used_=true;
@@ -818,9 +818,10 @@ void ManualTransmission::stall_frame(uint64_t now) noexcept {
     if(!key_clutch_||!hud_.active||!stall_ready_)return;
     const float wheels=seen_wheel_rpm.load(),idle_rpm=seen_idle_rpm.load(),throttle=seen_throttle.load();
     DWORD owner=0;GetWindowThreadProcessId(GetForegroundWindow(),&owner);
-    // The accelerate key counts too, in case the game drops the throttle of a dead engine.
+    // The accelerator counts too, key or trigger, in case the game drops the
+    // throttle of a dead engine.
     const bool accelerate=owner==GetCurrentProcessId()&&(GetAsyncKeyState('W')&0x8000)!=0;
-    const StallInput in{pedal_used_,bite_engagement(live_pedal(now)),wheels,idle_rpm,accelerate?1.f:throttle};
+    const StallInput in{pedal_used_,bite_engagement(live_pedal(now)),wheels,idle_rpm,accelerate?1.f:std::max(throttle,pad_gas_)};
     const auto event=stall_step(stalled_,in);
     if(event==StallEvent::stalled){
         ++stalls_;stall_vehicle_=driver_vehicle_;engine_off_=switch_engine(false);engine_checked_=now;

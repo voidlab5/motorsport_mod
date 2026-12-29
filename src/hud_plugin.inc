@@ -200,7 +200,8 @@ void hud_frame(Clock::time_point now) {
     // The shop and the mod's pages have the screen to themselves.
     const bool busy=(state.shop&&state.shop->open())||state.garage_menu.open()||state.game_shop;
     if(motorsport::game_in_front()&&!busy){
-        if(state.hud.key((GetAsyncKeyState(state.hud_key)&0x8000)!=0,(GetAsyncKeyState(VK_SHIFT)&0x8000)!=0))save_hud_settings();
+        if(state.hud.key((GetAsyncKeyState(state.hud_key)&0x8000)!=0||state.pad.dashboard||state.pad.units,
+                         (GetAsyncKeyState(VK_SHIFT)&0x8000)!=0||state.pad.units))save_hud_settings();
     }else state.hud.deaf();
     save_odometers(now);
     if(busy||!state.map_validated||!state.manual){hide_hud();return;}

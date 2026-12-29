@@ -34,7 +34,7 @@ public:
     // Opens on the first page once see() has said what there is.
     bool start() noexcept;
     void close() noexcept;
-    // The pad's way in, LB and RB and View: once for each press.
+    // The pad's way in, the right stick held and View: once for each press.
     bool chord() noexcept;
     // What there is to show; the pages wait for it after each command.
     void see(ShopView view);

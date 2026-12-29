@@ -138,7 +138,11 @@ void names() {
     require(action_hash("INPUT_GAME_MENU_UP")==0x911cb09e&&action_hash("INPUT_FRONTEND_ACCEPT")==0xc7b5340a&&action_hash("INPUT_LOOK_LR")==0xa987235f,
             "actions are hashed as the title hashes them");
     for(const auto& b:bindings)for(const uint32_t hash:b.pad)for(const uint32_t off:blocked_actions)require(hash!=off,"nothing read is switched off");
-    for(const uint32_t off:blocked_actions)require(off!=look_across&&off!=look_down&&off!=view_button[0],"nor the stick, nor View");
+    for(const uint32_t off:blocked_actions)require(off!=look_across&&off!=look_down,"nor the stick");
+    for(const uint32_t view:view_button)for(const uint32_t off:blocked_actions)require(view!=off,"nor View");
+    for(const uint32_t off:chord_blocked)for(const uint32_t view:view_button)require(view!=off,"View stays readable with the right stick held");
+    for(const uint32_t off:chord_blocked)for(const uint32_t stick:stick_held)require(stick!=off,"and the stick stays held");
+    for(const uint32_t off:chord_blocked)for(const auto& b:bindings)for(const uint32_t hash:b.pad)require(hash!=off,"and so do the buttons");
     std::set<int> held(held_keys.begin(),held_keys.end());
     for(const auto& b:bindings)for(const int vk:b.keys)require(!vk||held.count(vk),"every key of the shop's is kept from the title");
     require(7+menu_keys.size()+held_keys.size()<=InputHold{}.keys.size(),"and the host takes them all");
@@ -270,8 +274,14 @@ void session() {
     hood=1.f;ui.start();ui.see(sample());tick(ui);press(ui,0x0d);for(int i=0;i<40;++i)tick(ui);
     ui.close();require(hood==1.f,"a hood found open stays open");hood=0.f;
 
+    // The chord opens a closed shop, whose switches are no longer on.
+    blocked.clear();
+    buttons={stick_held[0]};require(!ui.chord(),"the right stick alone");
+    buttons={stick_held[0],view_button[0]};
+    require(ui.chord()&&!ui.chord(),"View while the right stick is held, once");buttons.clear();require(!ui.chord(),"let go");
+    buttons={of(Action::camera),view_button[0]};require(!ui.chord(),"a blink on the stick is not a hold");buttons.clear();
     buttons={view_button[0],of(Action::tab_left),of(Action::tab_right,1)};
-    require(ui.chord()&&!ui.chord(),"LB, RB and View, once");buttons.clear();require(!ui.chord(),"let go");
+    require(!ui.chord(),"LB, RB and View are the launcher's");buttons.clear();
 
     ui.start();ui.see(sample());tick(ui);
     ui.shutdown();
